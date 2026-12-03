@@ -1,0 +1,178 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="AIDiffSettings">
+    <option name="showAIDiff" value="false" />
+  </component>
+  <component name="AutoImportSettings">
+    <option name="autoReloadType" value="SELECTIVE" />
+  </component>
+  <component name="ChangeListManager">
+    <list default="true" id="68d9d51d-6d3b-46bf-aed0-9c8d32d7e480" name="Changes" comment="Analise de novas funções para uma nova captura de audio e ultilização de buffer,modelo poprio para diminuir o ruido e deixar mais liso." />
+    <option name="SHOW_DIALOG" value="false" />
+    <option name="HIGHLIGHT_CONFLICTS" value="true" />
+    <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
+    <option name="LAST_RESOLUTION" value="IGNORE" />
+  </component>
+  <component name="ComposerSettings">
+    <execution />
+  </component>
+  <component name="EmbeddingIndexingInfo">
+    <option name="cachedIndexableFilesCount" value="40" />
+  </component>
+  <component name="Git.Settings">
+    <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$" />
+  </component>
+  <component name="GitHubPullRequestSearchHistory">{
+  &quot;lastFilter&quot;: {
+    &quot;state&quot;: &quot;OPEN&quot;,
+    &quot;assignee&quot;: &quot;Kobayashi24730&quot;
+  }
+}</component>
+  <component name="GithubPullRequestsUISettings">{
+  &quot;selectedUrlAndAccountId&quot;: {
+    &quot;url&quot;: &quot;https://github.com/Kobayashi24730/CROMOS_ALFA.git&quot;,
+    &quot;accountId&quot;: &quot;50f55b50-56cd-4665-a745-e85a7e4aec60&quot;
+  }
+}</component>
+  <component name="McpProjectServerCommands">
+    <commands />
+    <urls />
+  </component>
+  <component name="PhpWorkspaceProjectConfiguration" interpreter_name="$PROJECT_DIR$/../../../../tools/php85/php.exe" />
+  <component name="ProjectColorInfo">{
+  &quot;associatedIndex&quot;: 2,
+  &quot;fromUser&quot;: false
+}</component>
+  <component name="ProjectId" id="3E0UUh2h6PJLgIV9gmltiGMsDVg" />
+  <component name="ProjectViewState">
+    <option name="hideEmptyMiddlePackages" value="true" />
+    <option name="showLibraryContents" value="true" />
+  </component>
+  <component name="PropertiesComponent">{
+  &quot;keyToString&quot;: {
+    &quot;ASKED_SHARE_PROJECT_CONFIGURATION_FILES&quot;: &quot;true&quot;,
+    &quot;ModuleVcsDetector.initialDetectionPerformed&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.MCP Project settings loaded&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.ShowReadmeOnStart&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.TerminalTabsStorage.copyFrom.TerminalArrangementManager.252&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.git.unshallow&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.typescript.service.memoryLimit.init&quot;: &quot;true&quot;,
+    &quot;codeWithMe.voiceChat.enabledByDefault&quot;: &quot;false&quot;,
+    &quot;git-widget-placeholder&quot;: &quot;main&quot;,
+    &quot;kotlin-language-version-configured&quot;: &quot;true&quot;,
+    &quot;node.js.detected.package.eslint&quot;: &quot;true&quot;,
+    &quot;node.js.detected.package.tslint&quot;: &quot;true&quot;,
+    &quot;node.js.selected.package.eslint&quot;: &quot;(autodetect)&quot;,
+    &quot;node.js.selected.package.tslint&quot;: &quot;(autodetect)&quot;,
+    &quot;nodejs_package_manager_path&quot;: &quot;npm&quot;,
+    &quot;settings.editor.selected.configurable&quot;: &quot;database.query.execution&quot;,
+    &quot;vue.rearranger.settings.migration&quot;: &quot;true&quot;
+  },
+  &quot;keyToStringList&quot;: {
+    &quot;DatabaseDriversLRU&quot;: [
+      &quot;sqlite&quot;
+    ]
+  }
+}</component>
+  <component name="RecentsManager">
+    <key name="MoveFile.RECENT_KEYS">
+      <recent name="C:\Users\Ajent\IdeaProjects\CROMOS_ALFA\database" />
+      <recent name="C:\Users\Ajent\IdeaProjects\CROMOS_ALFA\memory" />
+      <recent name="C:\Users\Ajent\IdeaProjects\CROMOS_ALFA\config" />
+      <recent name="C:\Users\Ajent\IdeaProjects\CROMOS_ALFA" />
+    </key>
+  </component>
+  <component name="TaskManager">
+    <task active="true" id="Default" summary="Default task">
+      <changelist id="68d9d51d-6d3b-46bf-aed0-9c8d32d7e480" name="Changes" comment="" />
+      <created>1779314997861</created>
+      <option name="number" value="Default" />
+      <option name="presentableId" value="Default" />
+      <updated>1779314997861</updated>
+      <workItem from="1779633827240" duration="443000" />
+      <workItem from="1779659153857" duration="4212000" />
+      <workItem from="1779748651587" duration="3370000" />
+      <workItem from="1779802007071" duration="7074000" />
+      <workItem from="1779833137788" duration="6093000" />
+      <workItem from="1779889571330" duration="7105000" />
+      <workItem from="1779920461757" duration="4211000" />
+      <workItem from="1779974450343" duration="1763000" />
+      <workItem from="1780004433088" duration="4785000" />
+      <workItem from="1780065092334" duration="2755000" />
+      <workItem from="1780091828419" duration="1784000" />
+    </task>
+    <task id="LOCAL-00001" summary="base do assistente com detecção de voz e instruções para funções basicas">
+      <option name="closed" value="true" />
+      <created>1779460793904</created>
+      <option name="number" value="00001" />
+      <option name="presentableId" value="LOCAL-00001" />
+      <option name="project" value="LOCAL" />
+      <updated>1779460793904</updated>
+    </task>
+    <task id="LOCAL-00002" summary="Preparação do ambiente para pyannote.audio">
+      <option name="closed" value="true" />
+      <created>1779489241999</created>
+      <option name="number" value="00002" />
+      <option name="presentableId" value="LOCAL-00002" />
+      <option name="project" value="LOCAL" />
+      <updated>1779489242000</updated>
+    </task>
+    <task id="LOCAL-00003" summary="Desenvolvimento do motor grafico do cromos e do mvc">
+      <option name="closed" value="true" />
+      <created>1779578288941</created>
+      <option name="number" value="00003" />
+      <option name="presentableId" value="LOCAL-00003" />
+      <option name="project" value="LOCAL" />
+      <updated>1779578288942</updated>
+    </task>
+    <task id="LOCAL-00004" summary="desenvolvimento do Fuzzy matching e da chamada da tabela de sinonimos ou erros comuns">
+      <option name="closed" value="true" />
+      <created>1779661958890</created>
+      <option name="number" value="00004" />
+      <option name="presentableId" value="LOCAL-00004" />
+      <option name="project" value="LOCAL" />
+      <updated>1779661958890</updated>
+    </task>
+    <task id="LOCAL-00005" summary="Finalização do sistema de aprendizado continuo, pronto para futuras melhorias na arquitetura e logica">
+      <option name="closed" value="true" />
+      <created>1779924660430</created>
+      <option name="number" value="00005" />
+      <option name="presentableId" value="LOCAL-00005" />
+      <option name="project" value="LOCAL" />
+      <updated>1779924660430</updated>
+    </task>
+    <task id="LOCAL-00006" summary="Analise de novas funções para uma nova captura de audio e ultilização de buffer,modelo poprio para diminuir o ruido e deixar mais liso.">
+      <option name="closed" value="true" />
+      <created>1780093296295</created>
+      <option name="number" value="00006" />
+      <option name="presentableId" value="LOCAL-00006" />
+      <option name="project" value="LOCAL" />
+      <updated>1780093296295</updated>
+    </task>
+    <option name="localTasksCounter" value="7" />
+    <servers />
+  </component>
+  <component name="TypeScriptGeneratedFilesManager">
+    <option name="version" value="3" />
+  </component>
+  <component name="Vcs.Log.Tabs.Properties">
+    <option name="TAB_STATES">
+      <map>
+        <entry key="MAIN">
+          <value>
+            <State />
+          </value>
+        </entry>
+      </map>
+    </option>
+  </component>
+  <component name="VcsManagerConfiguration">
+    <MESSAGE value="base do assistente com detecção de voz e instruções para funções basicas" />
+    <MESSAGE value="Preparação do ambiente para pyannote.audio" />
+    <MESSAGE value="Desenvolvimento do motor grafico do cromos e do mvc" />
+    <MESSAGE value="desenvolvimento do Fuzzy matching e da chamada da tabela de sinonimos ou erros comuns" />
+    <MESSAGE value="Finalização do sistema de aprendizado continuo, pronto para futuras melhorias na arquitetura e logica" />
+    <MESSAGE value="Analise de novas funções para uma nova captura de audio e ultilização de buffer,modelo poprio para diminuir o ruido e deixar mais liso." />
+    <option name="LAST_COMMIT_MESSAGE" value="Analise de novas funções para uma nova captura de audio e ultilização de buffer,modelo poprio para diminuir o ruido e deixar mais liso." />
+  </component>
+</project>
