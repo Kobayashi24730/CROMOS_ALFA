@@ -5,10 +5,21 @@
       "includePath": [
         "${workspaceFolder}/**",
         "C:/Program Files/WindowsApps/PythonSoftwareFoundation.Python.3.13_3.13.3824.0_x64__qbz5n2kfra8p0/Include",
-        "C:/Users/Ajent/AppData/Local/Packages/PythonSoftwareFoundation.Python.3.13_qbz5n2kfra8p0/LocalCache/local-packages/Python313/site-packages/pybind11/include"
+        "C:/Users/Ajent/AppData/Local/Packages/PythonSoftwareFoundation.Python.3.13_qbz5n2kfra8p0/LocalCache/local-packages/Python313/site-packages/pybind11/include",
+        "${workspaceFolder}/**",
+        "${workspaceFolder}/include",
+        "C:/msys64/ucrt64/include",
+        "C:/msys64/ucrt64/include/c++/16.2.0"
       ],
+      "defines": [
+        "_DEBUG",
+        "UNICODE",
+        "_UNICODE"
+      ],
+      "compilerPath": "C:/msys64/ucrt64/bin/g++.exe",
+      "cStandard": "c17",
       "cppStandard": "c++17",
-      "intelliSenseMode": "windows-msvc-x64"
+      "intelliSenseMode": "windows-gcc-x64"
     }
   ],
   "version": 4

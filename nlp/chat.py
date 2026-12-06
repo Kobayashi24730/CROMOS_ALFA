@@ -30,14 +30,31 @@ def _salvar_historico(historico: list[dict[str, str]]) -> None:
 
 historico: list[dict[str, str]] = _carregar_historico()
 
-def chat_process(Texto_usuario):
+
+def _montar_mensagens(texto_usuario: str) -> list[dict[str, str]]:
+    mensagens: list[dict[str, str]] = []
+    if system_prompt:
+        mensagens.append({'role': 'system', 'content': str(system_prompt)})
+
+    mensagens.extend(historico[-LIMITE_HISTORICO:])
+    mensagens.append({'role': 'user', 'content': texto_usuario})
+    return mensagens
+
+def chat_process(texto_usuario: str) -> str:
     global historico
-    historico.append({'role': 'user', 'content': Texto_usuario})
+
+    texto_limpo = texto_usuario.strip()
+    if not texto_limpo:
+        return ""
+    mensagens_envio = _montar_mensagens(texto_limpo)
+
     try:
-        response = ollama.chat(model="llama3", messages=historico)
-        resposta_ia = response['message']['content']
+        response = ollama.chat(model="llama3", messages=mensagens_envio)
+        resposta_ia = response['message']['content'].strip()
+        historico.append({'role': 'user', 'content': texto_limpo})
         historico.append({'role': 'assistant', 'content': resposta_ia})
+        _salvar_historico(historico)
         return resposta_ia
     except Exception as e:
-        return f"Erro ao connectar ollama {e}"
+        return f"Erro ao connectar {e}"
 

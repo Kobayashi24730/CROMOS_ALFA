@@ -41,6 +41,7 @@ def processar_turno_ia(texto_usuario: str) -> None:
 
     console.print("[dim bright_white]🧠 Pensando...[/dim bright_white]")
     resposta_ia = chat_process(texto_limpo)
+    console.print(f"[bold #4cc2ff]CROMOS:[/bold #4cc2ff] {resposta_ia}")
     executar_acao(resposta_ia)
     return True
 
