@@ -1,0 +1,49 @@
+from rich.columns import Columns
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+import cromos_core
+
+console = Console()
+
+def render_layout_cromos() -> None:
+    console.clear()
+    status_cpp = cromos_core.status_cromos()
+
+    bloco_esq = (
+        "[bold white]Olá! bem vindo.[/bold white]\n\n"
+        "[bold #4cc2ff]  ▄▀▄  [/bold #4cc2ff]\n"
+        "[bold #4cc2ff]  █▀█  [/bold #4cc2ff]\n\n"
+        "[dim]CROMOS[/dim]\n"
+    )
+
+    bloco_dir = (
+        "[bold #4cc2ff]Tipos de gettings para atualizar.[/bold #4cc2ff]\n"
+        "Digite [bold white]/cromos[/bold white] para atualizar o painel\n\n"
+        "[bold #4cc2ff]Core status[/bold #4cc2ff]\n"
+        f"• Núcleo: {status_cpp}\n"
+        "• Digite [bold white]/sair[/bold white] para encerrar"
+    )
+
+    topo = Panel(
+        Columns([bloco_esq, bloco_dir], equal=True, expand=True),
+        title="[bold #4cc2ff] CROMOS_ALFA [/bold #4cc2ff]",
+        title_align="left",
+        border_style="#4cc2ff",
+        padding=(0, 1),
+    )
+
+    tabela = Table(
+        title="Módulos e Estado",
+        title_style="bold white",
+        border_style="grey37",
+        expand=True,
+    )
+    tabela.add_column("Módulo", style="bold white", no_wrap=True)
+    tabela.add_column("Papel", style="white")
+
+    tabela.add_row("/cromos", "Renderização do painel no terminal")
+
+    console.print(topo)
+    console.print()
+    console.print(tabela)

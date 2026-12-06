@@ -4,24 +4,7 @@ import time
 from speech.stt import gravar_audio, transcrever_audio
 from nlp.chat import chat_process
 from memory.memory_acoes import acoes_disponiveis
-from rich.console import Console
-from rich.panel import Panel
-from rich.table import Table
-import cromos_core
-
-console = Console()
-
-def render_layout_cromos() -> None:
-    console.clear()
-    status = cromos_core.status_cromos()
-    total = cromos_core.somar_metricas(10, 15)
-    tabela = Table(show_header=True, box=None, padding=(0,1))
-    tabela.add_row("[bold green]Status[/bold green]", "Online")
-    tabela.add_row("[bold yellow]Núcleo C++[/bold yellow]", status)
-    tabela.add_row("[bold cyan]Métrica[/bold cyan]", str(total))
-    tabela.add_row("[bold magenta]Saída[/bold magenta]", "Digite /sair para encerrar")
-    painel = Panel(tabela, title="[bold magenta]PAINEL CROMOS[/bold magenta]", border_style="magenta", expand=False)
-    console.print(painel)
+from layout.estruct import render_layout_cromos
 
 #def executar_acao(comando_ia):
 #    comando_ia_upper = comando_ia.upper()
@@ -44,7 +27,7 @@ def main():
     render_layout_cromos()
     while True:
         try:
-            entrada = input("\x1b[36mcromos-term\x1b[0m > ").strip()
+            entrada = input("\x1b[38;2;76;204;255mcromos-term\x1b[0m > ").strip()
         except (KeyboardInterrupt, EOFError):
             console.print("\nEncerrando...")
             break
