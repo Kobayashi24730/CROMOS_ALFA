@@ -9,26 +9,28 @@ void MensagensRepository::salvar(
     const std::string& origem
 ) {
     pqxx::work txn(db.getConnection());
-    txn.exec_params(
+    txn.exec(
         "INSERT INTO mensagens "
         "(sessao_id, role, conteudo, origem) "
         "VALUES ($1, $2, $3, $4)",
-        sessao_id,
-        role,
-        conteudo,
-        origem
+        pqxx::params{
+            sessao_id,
+            role,
+            conteudo,
+            origem
+        }
     );
     txn.commit();   
 }
 
 std::vector<Mensagem> MensagensRepository::listar(const std::string& sessao_id) {
     pqxx::work txn(db.getConnection());
-    pqxx::result result = txn.exec_params(
+    pqxx::result result = txn.exec(
         "SELECT id, sessao_id, role, conteudo, origem "
         "FROM mensagens "
         "WHERE sessao_id = $1 "
         "ORDER BY criado_em ASC",
-        sessao_id
+        pqxx::params{sessao_id}
     );
 
     std::vector<Mensagem> mensagens;

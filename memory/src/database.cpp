@@ -1,4 +1,5 @@
 #include "database.hpp"
+#include <memory>
 #include <stdexcept>
 
 Database::Database(const std::string& connString) {
@@ -62,3 +63,11 @@ void criarTabelas(Database& db) {
     txn.commit();
 }
 
+std::string Database::criarSessao() {
+    pqxx::work txn(getConnection());
+    pqxx::row row = txn.exec(
+        "INSERT INTO sessoes DEFAULT VALUES RETURNING id::text"
+    ).one_row();
+    txn.commit();
+    return row[0].as<std::string>();
+}

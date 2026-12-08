@@ -1,6 +1,7 @@
-#include "memoria.hpp"
+#include "include/memoria.hpp"
 
-MemoriaRepository::MemoriaRepository(Database& database) : db(database) {};
+#include <memory>
+MemoriaRepository::MemoriaRepository(Database& database) : db(database) {}
 
 void MemoriaRepository::salvar(
     const std::string& tipo,
@@ -9,27 +10,29 @@ void MemoriaRepository::salvar(
     int importancia
 ) {
     pqxx::work txn(db.getConnection());
-    txn.exec_params(
+    txn.exec(
         "INSERT INTO memorias_aprendizado "
         "(tipo, chave_ou_resumo, conteudo, importancia) "
         "VALUES ($1, $2, $3, $4)",
-        tipo,
-        chave,
-        conteudo,
-        importancia
+        pqxx::params{
+            tipo,
+            chave,
+            conteudo,
+            importancia
+        }
     );
     txn.commit();
-};
+}
 
 std::vector<Memoria> MemoriaRepository::listarAtivas() {
-    pqxx::work txn(db.getConnection(
+    pqxx::work txn(db.getConnection());
+    pqxx::result result = txn.exec(
         "SELECT id, tipo, chave_ou_resumo, conteudo, "
         "importancia, ativo "
         "FROM memorias_aprendizado "
         "WHERE ativo = TRUE "
         "ORDER BY importancia DESC, atualizado_em DESC"
-    ));
-    pqxx::result result = txn.exec();
+    );
 
     std::vector<Memoria> memorias;
     for (const auto& row : result) {
@@ -41,19 +44,19 @@ std::vector<Memoria> MemoriaRepository::listarAtivas() {
             row["importancia"].as<int>(),
             row["ativo"].as<bool>()
         });
-    };
+    }
 
     txn.commit();
     return memorias;
-};
+}
 
-void MemoriaRepository::desativar(Long long id) {
+void MemoriaRepository::desativar(long long id) {
     pqxx::work txn(db.getConnection());
-    txn.exec_params(
+    txn.exec(
         "UPDATE memorias_aprendizado "
         "SET ativo = FALSE, atualizado_em = NOW() "
         "WHERE id = $1",
-        id
+        pqxx::params{id}
     );
     txn.commit();
 }
