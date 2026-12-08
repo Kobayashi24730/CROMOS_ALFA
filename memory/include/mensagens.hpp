@@ -30,3 +30,4 @@ class MensagensRepository {
             const std::string& sessao_id
         );
 };
+
