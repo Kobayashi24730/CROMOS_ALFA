@@ -12,14 +12,14 @@ void MemoriaRepository::salvar(
     pqxx::work txn(db.getConnection());
     txn.exec(
         "INSERT INTO memorias_aprendizado "
-        "(tipo, chave_ou_resumo, conteudo, importancia) "
-        "VALUES ($1, $2, $3, $4)",
-        pqxx::params{
-            tipo,
-            chave,
-            conteudo,
-            importancia
-        }
+        "(tipo, chave_ou_resumo, conteudo, importancia, ativo, atualizado_em) "
+        "VALUES ($1, $2, $3, $4, TRUE, NOW()) "
+        "ON CONFLICT (tipo, chave_ou_resumo) DO UPDATE SET "
+        "  conteudo = EXCLUDED.conteudo, "
+        "  importancia = GREATEST(memorias_aprendizado.importancia, EXCLUDED.importancia), "
+        "  ativo = TRUE, "
+        "  atualizado_em = NOW()",
+        pqxx::params{tipo, chave, conteudo, importancia}
     );
     txn.commit();
 }
