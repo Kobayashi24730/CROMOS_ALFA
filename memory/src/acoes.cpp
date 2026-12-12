@@ -157,3 +157,4 @@ std::optional<AcaoMatch> AcoesEngine::resolverAcao(
 
     return melhor;
 }
+
