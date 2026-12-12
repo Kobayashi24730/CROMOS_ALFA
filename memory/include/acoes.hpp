@@ -1,0 +1,48 @@
+#pragma once
+
+#include "database.hpp"
+#include <optional>
+#include <string>
+#include <vector>
+
+struct AcaoDefinicao {
+    long long id;
+    std::string gatilho;
+    std::string tipo_acao; //? ex: exec_app, abrir_url, comando_sistema.
+    std::string alvo;
+    bool requer_confirmacao;
+    bool permitido_user;
+};
+
+struct AcaoMatch {
+    AcaoDefinicao acao;
+    double score; //? 0.0 a 1.0
+    bool permitida_para_role;
+};
+
+class AcoesEngine {
+    private:
+        Database& db;
+    public:
+        explicit AcoesEngine(Database& database);
+
+        void cadastrarAcao(
+            const std::string& gatilho,
+            const std::string& tipo_acao,
+            const std::string& alvo,
+            bool requer_confirmacao = false,
+            bool permitido_user = true
+        );
+
+        std::vector<AcaoDefinicao> listarAtivas();
+
+        std::optional<AcaoMatch> resolverAcao(
+            const std::string& entrada_usuario,
+            const std::string& role_usuario = "user",
+            double limiar_minimo = 0.60
+        );
+
+        static std::string normalizeTexto(const std::string& texto);
+        static double calcularSimilaridade(const std::string& frase_a, const std::string& frase_b);
+};
+

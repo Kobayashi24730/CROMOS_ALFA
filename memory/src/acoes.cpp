@@ -1,0 +1,109 @@
+#include "acoes.hpp"
+#include <algorithm>
+#include <cctype>
+#include <set>
+#include <sstream>
+
+AcoesEngine::AcoesEngine(Database& database) : db(database) {}
+
+void AcoesEngine::cadastrarAcao(
+    const std::string& gatilho,
+    const std::string& tipo_acao,
+    const std::string& alvo,
+    bool requer_confirmacao,
+    bool permitido_user
+) {
+    pqxx::work txn(db.getConnection());
+    txn.exec(
+        "INSERT INTO acoes (gatilho, tipo_acao, alvo, requer_confirmacao, permitido_user, ativo) "
+        "VALUES ($1, $2, $3, $4, $5, TRUE)",
+        pqxx::params{gatilho, tipo_acao, alvo, requer_confirmacao, permitido_user}
+    );
+    txn.commit();
+}
+
+std::vector<AcaoDefinicao> AcoesEngine::listarAtivas() {
+    pqxx::work txn(db.getConnection());
+    auto res = txn.exec(
+        "SELECT id, gatilho, tipo_acao, alvo, requer_confirmacao, permitido_user "
+        "FROM acoes "
+        "WHERE ativo = TRUE "
+        "ORDER BY id ASC"
+    );
+    std::vector<AcaoDefinicao> acoes;
+    acoes.reserve(res.size());
+    for (const auto& row : res) {
+        acoes.push_back({
+            row[0].as<long long>(),
+            row[1].as<std::string>(),
+            row[2].as<std::string>(),
+            row[3].as<std::string>(),
+            row[4].as<bool>(),
+            row[5].as<bool>()
+        });
+    }
+    txn.commit();
+    return acoes;
+}
+
+std::string AcoesEngine::normalizeTexto(const std::string& texto){
+    std::string out;
+    out.reserve(texto.size());
+
+    for (unsigned char ch : texto) {
+        if (std::isalnum(ch) || std::isspace(ch)) {
+            out.push_back(static_cast<char>(std::tolower(ch)));
+        } else {
+            out.push_back(' ');
+        }
+    }
+
+    std::istringstream iss(out);
+    std::string word, cleaned;
+
+    while (iss >> word) {
+        if (!cleaned.empty()) cleaned.push_back(' ');
+        cleaned += word;
+    }
+
+    return cleaned;
+}
+
+namespace {
+    std::set<std::string> tokenizar(const std::string& norm) {
+        std::set<std::string> tokens;
+        std::istringstream iss(norm);
+        std::string tok;
+
+        while (iss >> tok) {
+            tokens.insert(tok);
+        }
+        return tokens;
+    }
+}
+
+double AcoesEngine::calcularSimilaridade(const std::string& frase_a, const std::string& frase_b) {
+    const std::string a = normalizeTexto(frase_a);
+    const std::string b = normalizeTexto(frase_b);
+
+    if (a.empty() || b.empty()) return 0.0;
+    if (a == b) return 1.0;
+
+    if (a.find(b) != std::string::npos || b.find(a) != std::string::npos) {
+        substring_bonus = 0.25;
+    }
+
+    const auto tok_a = tokenizar(a);
+    const auto tok_b = tokenizar(b);
+    size_t intersecao = 0;
+    for (const auto& t : tok_a) {
+        if (tok_b.count(t) > 0) {
+            ++intersecao;
+        }
+    }
+
+    const size_t uniao = tok_a.size() + tok_b.size() - intersecao;
+    const double jaccard = (uniao == 0) ? 0.0 : static_cast<double>(intersecao) / static_cast<double>(uniao);
+
+    return std::min(1.0, jaccard + substring_bonus);
+}
