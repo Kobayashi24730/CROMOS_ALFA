@@ -8,3 +8,6 @@ build/
 __pycache__/
 temp_recording.wav
 memory/historico.json
+memory/memoria.json
+config/__pycache__
+layout/__pycache__
