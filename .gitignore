@@ -1,0 +1,10 @@
+.env
+build/
+*.pyd
+*.exe
+.vscode/
+.idea/
+.vs/
+__pycache__/
+temp_recording.wav
+memory/historico.json
