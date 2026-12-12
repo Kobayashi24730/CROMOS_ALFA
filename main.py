@@ -1,6 +1,7 @@
 import os
 import sys
 import time
+import re
 from rich.console import Console
 from speech.stt import gravar_audio, transcrever_audio
 from nlp.chat import chat_process
@@ -16,9 +17,12 @@ def executar_acao(comando_ia: str) -> None:
         acao_executada = False
 
         for palavra_chave, comando_sistema in acoes_disponiveis.items():
-            if palavra_chave in comando_ia_upper():
+            if palavra_chave.upper() in comando_ia_upper:
+                m = re.search(r"\[A[CÇ][AÃ]O:\s*(.+?)\]", comando_ia, re.IGNORECASE)
+                nome = m.group(1).strip().upper() if m else None    
+                comando = acoes_disponiveis.get(nome)
                 console.print(f"[bold #4cc2ff]🪟 Executando:[/bold #4cc2ff] {palavra_chave} -> {comando_sistema}")
-                os.system(comando_sistema)
+                os.system(comando)
                 acao_executada = True
                 break
         if not acao_executada:
@@ -76,7 +80,7 @@ def main():
             break
         else:
             continuar = processar_turno_ia(entrada)
-            if not continuar:
+            if not continuar:   
                 break
 
 if __name__ == "__main__":
