@@ -11,7 +11,7 @@ BASE_DIR = Path(__file__).resolve().parents[2]
 DATA_DIR = BASE_DIR / "data"
 CAMINHO_HISTORICO_JSON = BASE_DIR / "historico.json"
 CAMINHO_MEMORIA_JSON = DATA_DIR / "memoria.json"
-MODELO_OLLAMA = os.getenv("OLLAMA_MODEL", "llama3")
+MODELO_OLLAMA = os.getenv("MODELO_OLLAMA", "llama3")
 LIMITE_HISTORICO = 16
 
 def _carregar_historico() -> list[dict[str, str]]:

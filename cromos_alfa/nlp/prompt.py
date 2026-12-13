@@ -1,10 +1,10 @@
 from native.memory.memory_acoes import acoes_disponiveis    
 
-def _formatar_acoes_validas() -> std:
+def _formatar_acoes_validas() -> str:
     if not acoes_disponiveis:
         return "- (Nenhuma ação configurada no momento)"
 
-    nome = sorted(str(chave).strip().upper() for chave in acoes_disponiveis.keys() if str(chave).strip())
+    nomes = sorted(str(chave).strip().upper() for chave in acoes_disponiveis.keys() if str(chave).strip())
     return "\n".join(f"- {nome}" for nome in nomes)
 
 def system_prompt(memorias: list[str] | None = None) -> str:

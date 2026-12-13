@@ -19,7 +19,7 @@ def executar_acao(comando_ia: str) -> None:
     if not match:
         return
 
-    nome = m.group(1).strip().upper()
+    nome = match.group(1).strip().upper()
     console.print(f"[bold #4cc2ff]⚙️ Gatilho detectado:[/bold #4cc2ff] {comando_ia}")
     comando = acoes_disponiveis.get(nome)
 
@@ -28,7 +28,7 @@ def executar_acao(comando_ia: str) -> None:
         console.print("-" * 30)
         return        
 
-    console.print(f"[bold #4cc2ff]🪟 Executando:[/bold #4cc2ff] {palavra_chave} -> {comando_sistema}")
+    console.print(f"[bold #4cc2ff]🪟 Executando:[/bold #4cc2ff] {nome} -> {comando}")
     os.system(comando)
     console.print("-" * 30)
 
