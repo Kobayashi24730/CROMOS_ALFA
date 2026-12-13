@@ -1,4 +1,4 @@
-#include "include/memoria.hpp"
+#include "memoria.hpp"
 
 #include <memory>
 MemoriaRepository::MemoriaRepository(Database& database) : db(database) {}

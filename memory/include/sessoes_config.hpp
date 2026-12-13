@@ -36,7 +36,7 @@ class SessoesConfigRepository {
         
         void tocarSessao(const std::string& sessao_id);
         ConfigUsuario obterConfigUsuario(const std::string& usuario_id);
-        void salvarConfigUsuario(const ConfigUsuario cfg);
+        void salvarConfigUsuario(const ConfigUsuario& cfg);
 
         std::string obterConfigSistema(
             const std::string& chave,

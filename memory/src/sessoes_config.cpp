@@ -18,7 +18,7 @@ std::string SessoesConfigRepository::criarSessao(
             pqxx::params{titulo, *usuario_id}
         ).one_row();
     } else {
-        row = txn.exec(
+            row = txn.exec(
             "INSERT INTO sessoes (titulo) "
             "VALUES ($1) "
             "RETURNING id::text",
