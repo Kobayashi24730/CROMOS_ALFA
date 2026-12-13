@@ -3,10 +3,10 @@ import sys
 import time
 import re
 from rich.console import Console
-from speech.stt import gravar_audio, transcrever_audio
-from nlp.chat import chat_process
-from memory.memory_acoes import acoes_disponiveis
-from layout.estruct import render_layout_cromos
+from cromos_alfa.speech.stt import gravar_audio, transcrever_audio
+from cromos_alfa.nlp.chat import chat_process
+from native.memory.memory_acoes import acoes_disponiveis
+from cromos_alfa.layout.estrutura import render_layout_cromos
 
 console = Console()
 

@@ -1,5 +1,5 @@
 import ollama
-from memory.pront import system_prompt
+from cromos_alfa.nlp.prompt import system_prompt
 import dotenv
 import os
 import json
@@ -28,13 +28,32 @@ def _salvar_historico(historico: list[dict[str, str]]) -> None:
         with open(CAMINHO_HISTORICO_JSON, "w", encoding="utf-8") as arquivo:
             json.dump(historico, arquivo, ensure_ascii=False, indent=2)
 
+def _buscar_memorias_ativas() -> list[str]:
+    try:
+        import cromos_core  # ou o wrapper que expõe o repositório C++
+    except ImportError:
+        return []
+
+    # Exemplo de chamada quando a função/classe do cromos_core estiver exposta:
+    # ajuste o nome do método conforme o binding pybind11 do seu cromos_core
+    try:
+        db_url = os.getenv("DATABASE_URL", "")
+        if not db_url:
+            return []
+        # repo = cromos_core.MemoriaRepository(db_url)
+        # return [m.conteudo for m in repo.listar_memorias_ativas(limite=15)]
+        return []
+    except Exception:
+        return []
+
 historico: list[dict[str, str]] = _carregar_historico()
 
 
 def _montar_mensagens(texto_usuario: str) -> list[dict[str, str]]:
-    mensagens: list[dict[str, str]] = []
-    if system_prompt:
-        mensagens.append({'role': 'system', 'content': str(system_prompt)})
+    memorias = _buscar_memorias_ativas()
+    prompt_texto = system_prompt(memorias)
+    if prompt_texto:
+        mensagens.append({"role": "system", "content": prompt_texto})
 
     mensagens.extend(historico[-LIMITE_HISTORICO:])
     mensagens.append({'role': 'user', 'content': texto_usuario})
