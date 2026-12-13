@@ -50,7 +50,7 @@ std::vector<AcaoDefinicao> AcoesEngine::listarAtivas() {
     return acoes;
 }
 
-std::string AcoesEngine::normalizarTexto(const std::string& texto) {
+std::string AcoesEngine::normalizeTexto(const std::string& texto) {
     std::string out;
     out.reserve(texto.size());
 
@@ -84,8 +84,8 @@ std::set<std::string> tokenizar(const std::string& norm) {
 } // namespace
 
 double AcoesEngine::calcularSimilaridade(const std::string& frase_a, const std::string& frase_b) {
-    const std::string a = normalizarTexto(frase_a);
-    const std::string b = normalizarTexto(frase_b);
+    const std::string a = normalizeTexto(frase_a);
+    const std::string b = normalizeTexto(frase_b);
 
     if (a.empty() || b.empty()) return 0.0;
     if (a == b) return 1.0;
@@ -126,11 +126,11 @@ std::optional<AcaoMatch> AcoesEngine::resolverAcao(
         );
         txn.commit();
 
-        const std::string norm_entrada = normalizarTexto(entrada_usuario);
+        const std::string norm_entrada = normalizeTexto(entrada_usuario);
         const auto tokens_entrada = tokenizar(norm_entrada);
 
         for (const auto& row : palavras) {
-            const std::string termo = normalizarTexto(row[0].as<std::string>());
+            const std::string termo = normalizeTexto(row[0].as<std::string>());
             const std::string significado = row[1].as<std::string>();
             if (!termo.empty() && tokens_entrada.count(termo) > 0) {
                 entrada_expandida += " " + significado;

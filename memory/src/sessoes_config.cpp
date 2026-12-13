@@ -30,14 +30,14 @@ std::string SessoesConfigRepository::criarSessao(
     return row[0].as<std::string>();
 }
 
-std::string SessoesConfigRepositry::listarSessoes(
+std::string SessoesConfigRepository::listarSessoes(
     const std::optional<std::string>& usuario_id,
     int limite
 ) {
     pqxx::work txn(db.getConnection());
     pqxx::result res;
 
-    if (usuario_id.has_value() && usuario_id->empty()) {
+    if (usuario_id.has_value() && !usuario_id->empty()) {
         res = txn.exec(
             "SELECT id::text, usuario_id::text, COALESCE(titulo, 'Sem titulo'), atualizado_em::text "
             "FROM sessoes "
@@ -66,7 +66,7 @@ std::string SessoesConfigRepositry::listarSessoes(
         }
         s.titulo = row[2].as<std::string>();
         s.atualizado_em = row[3].as<std::string>();
-        out.push_back(std::move(s))
+        out.push_back(std::move(s));
     }
 
     txn.commit();
@@ -74,7 +74,7 @@ std::string SessoesConfigRepositry::listarSessoes(
 }
 
 void SessoesConfigRepository::tocarSessao(const std::string& sessao_id) {
-    pqxx::work txn(d.getConnection());
+    pqxx::work txn(db.getConnection());
     txn.exec(
         "UPDATE sessoes SET atualizado_em = NOW() WHERE id = $1::uuid",
         pqxx::params{sessao_id}
@@ -110,9 +110,9 @@ ConfigUsuario SessoesConfigRepository::obterConfigUsuario(const std::string& usu
 
     cfg.usuario_id = row[0].as<std::string>();
     cfg.tema_tui = row[1].as<std::string>();
-    cfg.aprender_automatico = row[2].as<std::string()>;
-    cfg.confirmar_acoes = row[3].as<std::string>();
-    if (!row[4].empty()){
+    cfg.aprender_automatico = row[2].as<bool>();
+    cfg.confirmar_acoes = row[3].as<bool>();
+    if (!row[4].is_null()){
         cfg.sessao_padrao_id = row[4].as<std::string>();
     }
 
@@ -154,12 +154,12 @@ std::string SessoesConfigRepository::obterConfigSistema(
     const std::string& chave,
     const std::string& padrao
 ) {
-    pqxx::work txn(db.getConnection())
+    pqxx::work txn(db.getConnection());
     auto res = txn.exec(
         "SELECT valor FROM config_sistema WHERE chave = $1",
         pqxx::params{chave}
     );
-    if (res.empry()) return padrao;
+    if (res.empty()) return padrao;
     return res[0][0].as<std::string>();
 }
 
