@@ -11,23 +11,26 @@ from cromos_alfa.layout.estrutura import render_layout_cromos
 console = Console()
 
 def executar_acao(comando_ia: str) -> None:
-    comando_ia_upper = comando_ia.upper()
-    if "ACAO:" in comando_ia_upper or "ACÂO:" in comando_ia_upper:
-        console.print(f"[bold #4cc2ff]⚙️ Gatilho detectado:[/bold #4cc2ff] {comando_ia}")
-        acao_executada = False
+    if not comando_ia:
+        return
 
-        for palavra_chave, comando_sistema in acoes_disponiveis.items():
-            if palavra_chave.upper() in comando_ia_upper:
-                m = re.search(r"\[A[CÇ][AÃ]O:\s*(.+?)\]", comando_ia, re.IGNORECASE)
-                nome = m.group(1).strip().upper() if m else None    
-                comando = acoes_disponiveis.get(nome)
-                console.print(f"[bold #4cc2ff]🪟 Executando:[/bold #4cc2ff] {palavra_chave} -> {comando_sistema}")
-                os.system(comando)
-                acao_executada = True
-                break
-        if not acao_executada:
-            console.print("[yellow]⚠️ Ação reconhecida pela CROMOS mas não mapeada.[/yellow]")
+    #? Regrex antes de tudo extrai o nome correto.
+    match = re.search(r"\[A[CÇ][AÃ]O:\s*(.+?)\]", comando_ia, re.IGNORECASE)
+    if not match:
+        return
+
+    nome = m.group(1).strip().upper()
+    console.print(f"[bold #4cc2ff]⚙️ Gatilho detectado:[/bold #4cc2ff] {comando_ia}")
+    comando = acoes_disponiveis.get(nome)
+
+    if not comando:
+        console.print(f"[yellow]⚠️ Ação '{nome}' reconhecida pela CROMOS mas não mapeada.[/yellow]")
         console.print("-" * 30)
+        return        
+
+    console.print(f"[bold #4cc2ff]🪟 Executando:[/bold #4cc2ff] {palavra_chave} -> {comando_sistema}")
+    os.system(comando)
+    console.print("-" * 30)
 
 def processar_turno_ia(texto_usuario: str) -> None:
     if not texto_usuario or not texto_usuario.strip():

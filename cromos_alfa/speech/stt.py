@@ -16,14 +16,12 @@ from cromos_alfa.config.settings import (
 MAX_WAIT_FOR_SPEECH = 10.0
 _AUDIO_FORMATS = {
     "int16": pyaudio.paInt16,
-    "int8": pyaudio.paInt8,
-    "float32": pyaudio.paFloat32, 
 }
 
 def gravar_audio():
     p = pyaudio.PyAudio()
     pa_format = _AUDIO_FORMATS.get(FORMAT, pyaudio.paInt16)
-    sample_width = p.get_sample_Size(pa_format)
+    sample_width = p.get_sample_size(pa_format)
     stream = p.open(format=pa_format, channels=CHANNELS, rate=RATE, input=True, frames_per_buffer=CHUNK)
     print(f"🎙️ CROMOS está ouvindo... (Pode falar!)")
     frames = []
@@ -31,7 +29,7 @@ def gravar_audio():
     max_wait_chunks = int(RATE / CHUNK * MAX_WAIT_FOR_SPEECH)
     silence_counter = 0
     wait_counter = 0
-    teve_fala = 0
+    teve_fala = False
     ouvindo_voz = False
 
     try:

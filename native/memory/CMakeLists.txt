@@ -16,7 +16,7 @@ add_library(cromos_core STATIC
     src/database.cpp
     src/eventos.cpp
     src/memoria.cpp
-    src/message.cpp
+    src/mensage.cpp
     src/sessoes_config.cpp
 )
 

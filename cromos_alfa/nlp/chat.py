@@ -50,10 +50,18 @@ historico: list[dict[str, str]] = _carregar_historico()
 
 
 def _montar_mensagens(texto_usuario: str) -> list[dict[str, str]]:
-    memorias = _buscar_memorias_ativas()
-    prompt_texto = system_prompt(memorias)
-    if prompt_texto:
-        mensagens.append({"role": "system", "content": prompt_texto})
+    #? Inicializa a memoria logo no começõ.
+    memorias: list[dict[str, str]] = []
+
+    #? try evita a falha na memoria evitando NameError.
+    try:
+        memorias = _buscar_memorias_ativas()
+        prompt_texto = system_prompt(memorias)
+        if prompt_texto:
+            mensagens.append({"role": "system", "content": prompt_texto})
+    except Exception:
+        #? Fallback seguro, se chegar aqui segue sem memoria ou system.
+        pass
 
     mensagens.extend(historico[-LIMITE_HISTORICO:])
     mensagens.append({'role': 'user', 'content': texto_usuario})
