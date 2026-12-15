@@ -11,13 +11,13 @@ namespace {
     std::string trim(const std::string& s) {
         const auto inicio = s.find_first_not_of(" \t\r\n");
         if (inicio == std::string::npos) return "";
-        const auto fim = s.find_last_not_of("\t\r\n");
+        const auto fim = s.find_last_not_of(" \t\r\n");
         return s.substr(inicio, fim - inicio + 1);
     }
 
     std::string removerAspas(const std::string& s) {
         if (s.size() >=2 && ((s.front() == '"' && s.back() == '"') || (s.front() == '\'' && s.back() == '\''))) {
-            return s.substr(1, s.size() - 1 );
+            return s.substr(1, s.size() - 2);
         }
         return s;
     }
@@ -39,12 +39,12 @@ namespace {
     
         while (std::getline(arquivo, linha)) {
             std::string limpa = trim(linha);
-            if (linha.empty() || limpa[0] == '#') {
+            if (limpa.empty() || limpa[0] == '#') {
                 continue;
             }
     
-            if (limpa.rfind("export", 0) == 0) {
-                limpa = trim(limpa.substr(7));
+            if (limpa.rfind("export", 0) == 0 || limpa.rfind("export\t", 0) == 0) {
+                limpa = trim(limpa.substr(6));
             }
     
             const auto posIgual = limpa.find("=");
@@ -65,6 +65,7 @@ namespace {
             }
     
         }
+        return true;
     }
     
     

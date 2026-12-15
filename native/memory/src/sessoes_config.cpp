@@ -30,7 +30,7 @@ std::string SessoesConfigRepository::criarSessao(
     return row[0].as<std::string>();
 }
 
-std::string SessoesConfigRepository::listarSessoes(
+std::vector<SessaoInfo> SessoesConfigRepository::listarSessoes(
     const std::optional<std::string>& usuario_id,
     int limite
 ) {

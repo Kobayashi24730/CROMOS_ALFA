@@ -1,0 +1,3 @@
+C:/Users/Ajent/IdeaProjects/CROMOS_ALFA/build_teste/CMakeFiles/cromos_core.dir
+C:/Users/Ajent/IdeaProjects/CROMOS_ALFA/build_teste/CMakeFiles/edit_cache.dir
+C:/Users/Ajent/IdeaProjects/CROMOS_ALFA/build_teste/CMakeFiles/rebuild_cache.dir

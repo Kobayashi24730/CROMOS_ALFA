@@ -1,8 +1,5 @@
 #include <iostream>
 #include <cstdlib>
-#include <fstream>
-#include <string>
-#include <filesystem>
 
 #include "database.hpp"
 #include "eventos.hpp"
@@ -10,17 +7,29 @@
 #include "memoria.hpp"
 #include "env_loader.hpp"
 
+namespace {
+    bool deveCriarTabelasLocais() {
+        const char* flag = std::getenv("EXECUTE_DDL_LOCAL");
+        if (!flag) return false;
+        std::string val(flag);
+        return val == "1" || val == "true" || val == "TRUE" || val == "yes";
+    }
+}
+
 int main() {
     try {
+        localizarECarregarDotEnv();
         const char* connectionString = std::getenv("DATABASE_URL");
-        if (!connectionString) {
+        if (!connectionString || *connectionString == '\0') {
             throw std::runtime_error("Variavel DATABASE_URL nao configurada.");
         }
 
         Database db(connectionString);
         std::cout << "banco de dados conectado!\n";
         
-        criarTabelas(db);
+        if (deveCriarTabelasLocais()) {
+            criarTabelas(db);
+        }
         std::string sessao = db.criarSessao();
         MensagensRepository mensagenRepo(db);
         MemoriaRepository memoriaRepo(db);
