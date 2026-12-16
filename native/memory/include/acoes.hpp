@@ -23,6 +23,8 @@ struct AcaoMatch {
 class AcoesEngine {
     private:
         Database& db;
+        static std::string normalizeTexto(const std::string& texto);
+        static double calcularSimilaridade(const std::string& frase_a, const std::string& frase_b);
     public:
         explicit AcoesEngine(Database& database);
 
@@ -41,8 +43,5 @@ class AcoesEngine {
             const std::string& role_usuario = "user",
             double limiar_minimo = 0.60
         );
-
-        static std::string normalizeTexto(const std::string& texto);
-        static double calcularSimilaridade(const std::string& frase_a, const std::string& frase_b);
 };
 

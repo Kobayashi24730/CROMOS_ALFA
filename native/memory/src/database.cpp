@@ -2,6 +2,8 @@
 #include <memory>
 #include <stdexcept>
 
+//! ainda não e thread-safe com sicronização em std::mutex ou py::gil_scoped_release.
+
 Database::Database(const std::string& connString) {
     conn = std::make_unique<pqxx::connection>(connString);
 
