@@ -1,5 +1,6 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+
 #include <cstdlib>
 #include <optional>
 #include <string>
@@ -7,37 +8,32 @@
 
 #include "acoes.hpp"
 #include "database.hpp"
+#include "env_loader.hpp"
+#include "eventos.hpp"
 #include "memoria.hpp"
 #include "mensagens.hpp"
 #include "sessoes_config.hpp"
-#include "env_loader.hpp"
-
-
-// Inclua aqui os headers do nucleo que quiser expor. ex: #include "database.hpp"
 
 namespace py = pybind11;
 
 namespace {
-    bool iniciar_core() {
-        localizarECarregarDotEnv();
-        const char* db_url= std::getenv("DATABASE_URL");
-        return (db_url != nullptr && *db_url != '\0');
-    }
+
+bool iniciar_core() {
+    localizarECarregarDotEnv();
+    const char* db_url = std::getenv("DATABASE_URL");
+    return (db_url != nullptr && *db_url != '\0');
 }
 
+} // namespace
 
 PYBIND11_MODULE(cromos_core, m) {
-    m.doc() = "Módulo nativo C++ cromos_core";
+    m.doc() = "Modulo nativo C++ cromos_core";
+
     m.def(
-        "verificar_ambiente_db",    
+        "verificar_ambiente_db",
         &iniciar_core,
         "Carrega o .env e verifica se DATABASE_URL esta configurada"
     );
-
-    py::class_<Database>(m, "Database")
-        .def(py::init<const std::string&>, py::arg("connection_string"))
-        .def_readwrite("isConnected", &Database::isConnected)
-        .def_readwrite("criarSessao", &Database::criarSessao);
 
     m.def(
         "criar_tabelas",
@@ -46,10 +42,10 @@ PYBIND11_MODULE(cromos_core, m) {
         "Cria as tabelas do schema caso ainda nao existam"
     );
 
-
-    // Expondo a Database
     py::class_<Database>(m, "Database")
-        .def(py::init<const std::string&>(), py::arg("connection_string"));
+        .def(py::init<const std::string&>(), py::arg("conn_string"))
+        .def("is_connected", &Database::isConnected)
+        .def("criar_sessao", &Database::criarSessao);
 
     py::class_<AcaoDefinicao>(m, "AcaoDefinicao")
         .def(py::init<>())
@@ -59,15 +55,15 @@ PYBIND11_MODULE(cromos_core, m) {
         .def_readwrite("alvo", &AcaoDefinicao::alvo)
         .def_readwrite("requer_confirmacao", &AcaoDefinicao::requer_confirmacao)
         .def_readwrite("permitido_user", &AcaoDefinicao::permitido_user);
-    
+
     py::class_<AcaoMatch>(m, "AcaoMatch")
         .def(py::init<>())
         .def_readwrite("acao", &AcaoMatch::acao)
         .def_readwrite("score", &AcaoMatch::score)
-        .def_readwrite("permitida", &AcaoMatch::permitida);
+        .def_readwrite("permitida_para_role", &AcaoMatch::permitida_para_role);
 
     py::class_<AcoesEngine>(m, "AcoesEngine")
-        .def(py::init<Database>(), py::arg("database"), py::keep_alive<1, 2>())
+        .def(py::init<Database&>(), py::arg("database"), py::keep_alive<1, 2>())
         .def(
             "cadastrar_acao",
             &AcoesEngine::cadastrarAcao,
@@ -77,44 +73,125 @@ PYBIND11_MODULE(cromos_core, m) {
             py::arg("requer_confirmacao") = false,
             py::arg("permitido_user") = true
         )
-        .def("listarAtivas", &AcoesEngine::listarAtivas)
+        .def("listar_ativas", &AcoesEngine::listarAtivas)
         .def(
-            "resolverAcao",
+            "resolver_acao",
             &AcoesEngine::resolverAcao,
-            py::arg("entrada_usuario")
+            py::arg("entrada_usuario"),
             py::arg("role_usuario") = "user",
-            py::arg("limiar_minimo") = 0.5
+            py::arg("limiar_minimo") = 0.60
         );
 
     py::class_<EventoRepository>(m, "EventoRepository")
-        .def(py::init<>())
-        .def_readwrite("entrada", &EventoRepository::entrada)
-        .def_readwrite("resposta", &EventoRepository::resposta)
-        .def_readwrite("acao", &EventoRepository::acao)
-        .def_readwrite("sucesso", &EventoRepository::sucesso)
-        .def_readwrite("id", &EventoRepository::id)
-        .def_readwrite("", &EventoRepository::feedback);
-
-    py::class_<EventoRepository>(m, "EventoRepository")
-        .def(py::init<EventoRepository>(), py::arg("database"), py::keep_alive<1,2>())
+        .def(py::init<Database&>(), py::arg("database"), py::keep_alive<1, 2>())
         .def(
             "registrar",
             &EventoRepository::registrar,
             py::arg("entrada"),
             py::arg("resposta"),
             py::arg("acao"),
-            py::arg("sucesso");
+            py::arg("sucesso")
         )
         .def(
             "adicionar_feedback",
             &EventoRepository::adicionarFeedback,
             py::arg("id"),
-            py::arg("feedback");
-        )
+            py::arg("feedback")
+        );
 
-    // Outro exemplo de como expor metodos das classes:
-    // py::class_<SessoesConfigRepository>(m, "SessoesConfigRepository")
-    //     .def(py::init<Database&>(), py::keep_alive<1, 2>())
-    //     .def("listar_sessoes", &SessoesConfigRepository::listarSessoes,
-    //          py::arg("usuario_id") = std::nullopt, py::arg("limite") = 20);
+    py::class_<Memoria>(m, "Memoria")
+        .def(py::init<>())
+        .def_readwrite("id", &Memoria::id)
+        .def_readwrite("tipo", &Memoria::tipo)
+        .def_readwrite("chave_ou_resumo", &Memoria::chave_ou_resumo)
+        .def_readwrite("conteudo", &Memoria::conteudo)
+        .def_readwrite("importancia", &Memoria::importancia)
+        .def_readwrite("ativo", &Memoria::ativo);
+
+    py::class_<MemoriaRepository>(m, "MemoriaRepository")
+        .def(py::init<Database&>(), py::arg("database"), py::keep_alive<1, 2>())
+        .def(
+            "salvar",
+            &MemoriaRepository::salvar,
+            py::arg("tipo"),
+            py::arg("chave"),
+            py::arg("conteudo"),
+            py::arg("importancia") = 3
+        )
+        .def("listar_ativas", &MemoriaRepository::listarAtivas)
+        .def("desativar", &MemoriaRepository::desativar, py::arg("id"));
+
+    py::class_<Mensagem>(m, "Mensagem")
+        .def(py::init<>())
+        .def_readwrite("id", &Mensagem::id)
+        .def_readwrite("sessao_id", &Mensagem::sessao_id)
+        .def_readwrite("role", &Mensagem::role)
+        .def_readwrite("conteudo", &Mensagem::conteudo)
+        .def_readwrite("origem", &Mensagem::origem);
+
+    py::class_<MensagensRepository>(m, "MensagensRepository")
+        .def(py::init<Database&>(), py::arg("database"), py::keep_alive<1, 2>())
+        .def(
+            "salvar",
+            &MensagensRepository::salvar,
+            py::arg("sessao_id"),
+            py::arg("role"),
+            py::arg("conteudo"),
+            py::arg("origem") = "texto"
+        )
+        .def("listar", &MensagensRepository::listar, py::arg("sessao_id"));
+
+    py::class_<SessaoInfo>(m, "SessaoInfo")
+        .def(py::init<>())
+        .def_readwrite("id", &SessaoInfo::id)
+        .def_readwrite("usuario_id", &SessaoInfo::usuario_id)
+        .def_readwrite("titulo", &SessaoInfo::titulo)
+        .def_readwrite("atualizado_em", &SessaoInfo::atualizado_em);
+
+    py::class_<ConfigUsuario>(m, "ConfigUsuario")
+        .def(py::init<>())
+        .def_readwrite("usuario_id", &ConfigUsuario::usuario_id)
+        .def_readwrite("tema_tui", &ConfigUsuario::tema_tui)
+        .def_readwrite("aprender_automatico", &ConfigUsuario::aprender_automatico)
+        .def_readwrite("confirmar_acoes", &ConfigUsuario::confirmar_acoes)
+        .def_readwrite("sessao_padrao_id", &ConfigUsuario::sessao_padrao_id);
+
+    py::class_<SessoesConfigRepository>(m, "SessoesConfigRepository")
+        .def(py::init<Database&>(), py::arg("database"), py::keep_alive<1, 2>())
+        .def(
+            "criar_sessao",
+            &SessoesConfigRepository::criarSessao,
+            py::arg("titulo"),
+            py::arg("usuario_id") = std::nullopt
+        )
+        .def(
+            "listar_sessoes",
+            &SessoesConfigRepository::listarSessoes,
+            py::arg("usuario_id") = std::nullopt,
+            py::arg("limite") = 20
+        )
+        .def("tocar_sessao", &SessoesConfigRepository::tocarSessao, py::arg("sessao_id"))
+        .def(
+            "obter_config_usuario",
+            &SessoesConfigRepository::obterConfigUsuario,
+            py::arg("usuario_id")
+        )
+        .def(
+            "salvar_config_usuario",
+            &SessoesConfigRepository::salvarConfigUsuario,
+            py::arg("cfg")
+        )
+        .def(
+            "obter_config_sistema",
+            &SessoesConfigRepository::obterConfigSistema,
+            py::arg("chave"),
+            py::arg("padrao") = ""
+        )
+        .def(
+            "definir_config_sistema",
+            &SessoesConfigRepository::definirConfigSistema,
+            py::arg("chave"),
+            py::arg("valor"),
+            py::arg("ator_role") = "user"
+        );
 }
