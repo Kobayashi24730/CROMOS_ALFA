@@ -34,3 +34,17 @@ elseif(PQXX_FOUND)
 else()
     message(FATAL_ERROR "libpqxx nao encontrado. Instale via vcpkg/MSYS2/sistema e configure CMAKE_PREFIX_PATH.")
 endif()
+
+option(BUILD_PYTHON_MODULE "Compila o modulo Python pybind11" OFF)
+
+if(BUILD_PYTHON_MODULE)
+    find_package(Python3 COMPONENTS Interpreter Development.Module REQUIRED)
+    find_package(pybind11 CONFIG REQUIRED)
+
+    pybind11_add_module(cromos_core_py MODULE
+        src/bindings.cpp
+    )
+
+    target_link_libraries(cromos_core_py PRIVATE cromos_core)
+    set_target_properties(cromos_core_py PROPERTIES OUTPUT_NAME "cromos_core")
+endif()

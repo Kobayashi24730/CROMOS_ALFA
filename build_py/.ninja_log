@@ -1,0 +1,10 @@
+# ninja log v7
+95	11662	8190847779896157	CMakeFiles/cromos_core.dir/src/mensage.cpp.obj	3d895fc03c30f7dc
+51	11704	8190847779448210	CMakeFiles/cromos_core.dir/src/eventos.cpp.obj	c950a6137f056891
+31	11709	8190847779247561	CMakeFiles/cromos_core.dir/src/database.cpp.obj	cf6f4b3a54a9a194
+75	11932	8190847779689751	CMakeFiles/cromos_core.dir/src/memoria.cpp.obj	5a10fc714ca90557
+12	12559	8190847779049735	CMakeFiles/cromos_core.dir/src/acoes.cpp.obj	860d9b57fc90237a
+123	12636	8190847780181922	CMakeFiles/cromos_core.dir/src/sessoes_config.cpp.obj	8ab19a7d5573ff3b
+12636	13398	8190847905289861	libcromos_core.a	1f57c9359760d03d
+145	16640	8190847780423350	CMakeFiles/cromos_core_py.dir/src/bindings.cpp.obj	5d606e6de4442f3
+16643	17584	8190847945358064	cromos_core.cp313-win_amd64.pyd	273fcf3388fb9ea1
