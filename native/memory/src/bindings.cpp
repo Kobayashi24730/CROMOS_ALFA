@@ -103,7 +103,7 @@ PYBIND11_MODULE(cromos_core, m) {
         .def(py::init<>())
         .def_readwrite("id", &Memoria::id)
         .def_readwrite("tipo", &Memoria::tipo)
-        .def_readwrite("chave_ou_resumo", &Memoria::chave_ou_resumo)
+        .def_readwrite("chave", &Memoria::chave)
         .def_readwrite("conteudo", &Memoria::conteudo)
         .def_readwrite("importancia", &Memoria::importancia)
         .def_readwrite("ativo", &Memoria::ativo);
