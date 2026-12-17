@@ -1,4 +1,0 @@
-C:/Users/Ajent/IdeaProjects/CROMOS_ALFA/build_py/CMakeFiles/cromos_core.dir
-C:/Users/Ajent/IdeaProjects/CROMOS_ALFA/build_py/CMakeFiles/cromos_core_py.dir
-C:/Users/Ajent/IdeaProjects/CROMOS_ALFA/build_py/CMakeFiles/edit_cache.dir
-C:/Users/Ajent/IdeaProjects/CROMOS_ALFA/build_py/CMakeFiles/rebuild_cache.dir

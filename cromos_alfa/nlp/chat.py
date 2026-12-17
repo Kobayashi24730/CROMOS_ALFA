@@ -20,12 +20,28 @@ from modules.cromos_bridge import CromosRuntime
 dotenv.load_dotenv()
 console = Console()
 
+_runtime = Optional[CromosRuntime] = Nones
+_sessao_atual = Optional[str] = None
+
 BASE_DIR = Path(__file__).resolve().parents[2]
 DATA_DIR = BASE_DIR / "data"
 CAMINHO_HISTORICO_JSON = BASE_DIR / "historico.json"
 CAMINHO_MEMORIA_JSON = DATA_DIR / "memoria.json"
 MODELO_OLLAMA = os.getenv("MODELO_OLLAMA", "llama3")
 LIMITE_HISTORICO = 16
+
+def obter_runtime() -> Optional[CromosRuntime]:
+    global _runtime, _sessao_atual
+    if _runtime is not None:
+        return _runtime
+    try:
+        _runtime = CromosRuntime(raiz_projeto=BASE_DIR)
+        _sessao_atual = _runtime.iniciar_sessao("Sessao CROMOS")
+        return _runtime
+    except Exception as e:
+        console.print(f"[yellow]⚠️ Runtime C++ indisponível, usando fallback local: {e}[/yellow]")
+        _runtime = None
+        return None
 
 def _carregar_historico() -> list[dict[str, str]]:
     if CAMINHO_HISTORICO_JSON.exists():

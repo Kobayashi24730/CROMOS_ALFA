@@ -9,3 +9,5 @@ __pycache__/
 temp_recording.wav
 historico.json
 data/
+build_py/
+build_teste/
