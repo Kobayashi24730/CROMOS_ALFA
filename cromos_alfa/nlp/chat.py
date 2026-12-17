@@ -1,11 +1,17 @@
 from pathlib import Path
+from typing import Optional
 import json
 import os
+import re
 import dotenv
 import ollama
+from rich.console import Console
 from cromos_alfa.nlp.prompt import system_prompt
+from native.memory.memory_acoes import acoes_disponiveis
+from cromos_bridge import CromosRuntime
 
 dotenv.load_dotenv()
+console = Console()
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 DATA_DIR = BASE_DIR / "data"
@@ -58,18 +64,19 @@ def _buscar_memorias_json_fallback() -> list[str]:
     except (OSError, json.JSONDecodeError):
         return []
 
-def _buscar_memorias_ativas() -> list[str]:
-    try:
-        import cromos_core  # ou o wrapper que expõe o repositório C++
-        db_url = os.getenv("DATABASE_URL", "")
-        if not db_url:
-            # repo = cromos_core.MemoriaRepository(db_url)
-            # memorias_db = [m.conteudo for m in repo.listar_memorias_ativas(limite=15)]
-            # if memorias_db:
-            #     return memorias_db
+def _buscar_memorias_ativas(rt: Optional[CromosRuntime]) -> list[str]:
+    if rt is not None:
+        try:
+            memorias_db = [
+                m.conteudo.strip()
+                for m in rt.memorias.listar_ativas()
+                if getattr(m, "conteudo", "").strip()
+            ]
+            if memorias_db:
+                return memorias_db[:15]
+        except Exception:
             pass
-    except Exception:
-        pass
+        
 
     return _buscar_memorias_json_fallback()
 
@@ -115,3 +122,21 @@ def chat_process(texto_usuario: str) -> str:
     except Exception as e:
         return f"Erro ao connectar {e}"
 
+
+def chat_process_sys_acao(texto: str) -> None:
+    #? Regrex antes de tudo extrai o nome correto.
+        match = re.search(r"\[A[CÇ][AÃ]O:\s*(.+?)\]", texto, re.IGNORECASE)
+        if not match:
+            return
+    
+        nome = match.group(1).strip().upper()
+        console.print(f"[bold #4cc2ff]⚙️ Gatilho detectado:[/bold #4cc2ff] {texto}")
+        comando = acoes_disponiveis.get(nome)
+    
+        if not comando:
+            console.print(f"[yellow]⚠️ Ação '{nome}' reconhecida pela CROMOS mas não mapeada.[/yellow]")
+            console.print("-" * 30)
+            return        
+    
+        console.print(f"[bold #4cc2ff]🪟 Executando:[/bold #4cc2ff] {nome} -> {comando}")
+        os.system(comando)

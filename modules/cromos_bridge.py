@@ -8,12 +8,12 @@ MSYS_UCRT64_BIN = r"C:\msys64\ucrt64\bin"
 def _carregar_dotenv(env_path: Path) -> None:
     if not env_path.exists():
         return 
-    for linha in env_path.read_text(encodding="utf-8").splitlines():
+    for linha in env_path.read_text(encoding="utf-8").splitlines():
         linha = linha.strip()
-        if not linha or linha.startswith("=") or "=" not in linha:
+        if not linha or linha.startswith("#") or "=" not in linha:
             continue
         chave, valor = linha.split("=", 1)
-        chave = chave.strip();
+        chave = chave.strip()
         valor = valor.strip().strip('"').strip("'")
         os.environ.setdefault(chave, valor)
 
@@ -21,19 +21,19 @@ def carregar_modulo_cromos(raiz_projeto: Optional[Path] = None):
     if raiz_projeto is None:
         raiz_projeto = Path(__file__).resolve().parent.parent
 
-    if os.path.isir(MSYS_UCRT64_BIN):
+    if os.path.isdir(MSYS_UCRT64_BIN):
         os.add_dll_directory(MSYS_UCRT64_BIN)
 
     build_dir = raiz_projeto / "build_py"
     build_str = str(build_dir)
-    if build_str.is_dir() and build_str not in sys.path:
+    if build_dir.is_dir() and build_str not in sys.path:
         sys.path.insert(0, build_str)
 
     _carregar_dotenv(raiz_projeto / ".env")
 
     import cromos_core as cc
 
-    if cc.verificar_ambiente_db():
+    if not cc.verificar_ambiente_db():
         raise RuntimeError("Ambiente do banco invalido: verifique DATABASE_URL no .env")
 
     return cc

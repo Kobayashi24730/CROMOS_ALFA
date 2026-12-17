@@ -1,48 +1,31 @@
-import os
-import sys
 import time
-import re
 from rich.console import Console
 from cromos_alfa.speech.stt import gravar_audio, transcrever_audio
-from cromos_alfa.nlp.chat import chat_process
-from native.memory.memory_acoes import acoes_disponiveis
+from cromos_alfa.nlp.chat import chat_process, chat_process_sys_acao
 from cromos_alfa.layout.estrutura import render_layout_cromos
 
 console = Console()
 
-def executar_acao(comando_ia: str) -> None:
-    if not comando_ia:
+
+def executar_acao(texto_ia: str) -> None:
+    if not texto_ia or not texto_ia.strip():
         return
-
-    #? Regrex antes de tudo extrai o nome correto.
-    match = re.search(r"\[A[CÇ][AÃ]O:\s*(.+?)\]", comando_ia, re.IGNORECASE)
-    if not match:
-        return
-
-    nome = match.group(1).strip().upper()
-    console.print(f"[bold #4cc2ff]⚙️ Gatilho detectado:[/bold #4cc2ff] {comando_ia}")
-    comando = acoes_disponiveis.get(nome)
-
-    if not comando:
-        console.print(f"[yellow]⚠️ Ação '{nome}' reconhecida pela CROMOS mas não mapeada.[/yellow]")
-        console.print("-" * 30)
-        return        
-
-    console.print(f"[bold #4cc2ff]🪟 Executando:[/bold #4cc2ff] {nome} -> {comando}")
-    os.system(comando)
+    chat_process_sys_acao(texto_ia)
     console.print("-" * 30)
 
-def processar_turno_ia(texto_usuario: str) -> None:
+
+def processar_turno_ia(texto_usuario: str) -> bool:
     if not texto_usuario or not texto_usuario.strip():
         console.print("[yellow]❌ Não entendi o que você quis dizer.[/yellow]")
         time.sleep(1)
         return True
+
     texto_limpo = texto_usuario.strip()
     if any(
         palavra in texto_limpo.lower()
         for list_p in ["sair", "encerrar", "fechar assistente"]
         for palavra in list_p.split()
-    ) : 
+    ):
         console.print("[bold #4cc2ff]👋 Até logo, CROMOS está encerrando...[/bold #4cc2ff]")
         return False
 
@@ -52,7 +35,8 @@ def processar_turno_ia(texto_usuario: str) -> None:
     executar_acao(resposta_ia)
     return True
 
-def fluxo_voz() -> None:
+
+def fluxo_voz() -> bool:
     gravar_audio()
     texto_audio = transcrever_audio()
     return processar_turno_ia(texto_audio)
@@ -83,8 +67,9 @@ def main():
             break
         else:
             continuar = processar_turno_ia(entrada)
-            if not continuar:   
+            if not continuar:
                 break
+
 
 if __name__ == "__main__":
     main()
