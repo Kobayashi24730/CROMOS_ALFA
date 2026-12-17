@@ -95,6 +95,8 @@ def _montar_mensagens(texto_usuario: str) -> list[dict[str, str]]:
     mensagens.append({'role': 'user', 'content': texto_usuario})
     return mensagens
 
+
+
 def chat_process(texto_usuario: str) -> str:
     global historico
 
