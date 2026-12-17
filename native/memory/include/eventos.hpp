@@ -10,7 +10,7 @@ class EventoRepository {
     public:
         explicit EventoRepository(Database& database);
 
-        void registrar(
+        long long registrar(
             const std::string& entrada,
             const std::string& resposta,
             const std::string& acao,
