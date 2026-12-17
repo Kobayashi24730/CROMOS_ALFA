@@ -3,7 +3,7 @@ import os
 import wave
 import pyaudio
 import whisper
-from cromos_alfa.config.settings import (
+from config.settings import (
     AUDIO_FILE,
     CHANNELS,
     CHUNK,

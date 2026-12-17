@@ -1,8 +1,8 @@
 import time
 from rich.console import Console
-from cromos_alfa.speech.stt import gravar_audio, transcrever_audio
-from cromos_alfa.nlp.chat import chat_process, chat_process_sys_acao
-from cromos_alfa.layout.estrutura import render_layout_cromos
+from speech.stt import gravar_audio, transcrever_audio
+from nlp.chat import chat_process, chat_process_sys_acao
+from layout.estrutura import render_layout_cromos
 
 console = Console()
 

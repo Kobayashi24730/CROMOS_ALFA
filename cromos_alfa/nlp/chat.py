@@ -6,9 +6,16 @@ import re
 import dotenv
 import ollama
 from rich.console import Console
+import sys
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parents[2]
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
 from cromos_alfa.nlp.prompt import system_prompt
 from native.memory.memory_acoes import acoes_disponiveis
-from cromos_bridge import CromosRuntime
+from modules.cromos_bridge import CromosRuntime
 
 dotenv.load_dotenv()
 console = Console()
