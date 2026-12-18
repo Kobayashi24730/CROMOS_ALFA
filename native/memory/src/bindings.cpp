@@ -13,6 +13,7 @@
 #include "memoria.hpp"
 #include "mensagens.hpp"
 #include "sessoes_config.hpp"
+#include "status_cromos_core.cpp"
 
 namespace py = pybind11;
 
@@ -194,4 +195,19 @@ PYBIND11_MODULE(cromos_core, m) {
             py::arg("valor"),
             py::arg("ator_role") = "user"
         );
+
+    m.def(
+        "status",
+        &status_cromos_py,
+        py::arg("db") = nullptr,
+        "Retorna o status do modulo cromos_core e da conexao PostgreSQL"
+    );
+
+    //? Alias opcional durante a transição para nao quebrar chamadas antigas
+    m.def(
+        "status_core",
+        &status_cromos_py,
+        py::arg("db") = nullptr,
+        "Alias de compatibilidade para status()"
+    );
 }
