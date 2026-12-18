@@ -43,6 +43,11 @@ def obter_runtime() -> Optional[CromosRuntime]:
         _runtime = None
         return None
 
+def _obter_sessao_id() -> Optional[str]:
+
+    rt = obter_runtime()
+    return _sessao_atual if rt is not None else None
+
 def _carregar_historico() -> list[dict[str, str]]:
     if CAMINHO_HISTORICO_JSON.exists():
         try:
@@ -97,35 +102,30 @@ def _buscar_memorias_ativas(rt: Optional[CromosRuntime]) -> list[str]:
             ]
             if memorias_db:
                 return memorias_db[:15]
-        except Exception:
-            pass
-        
+        except Exception as e:
+            console.print(f"[yellow]⚠️ Falha ao ler memórias do banco, usando fallback JSON: {e}[/yellow]")
 
     return _buscar_memorias_json_fallback()
 
 historico: list[dict[str, str]] = _carregar_historico()
 
-
-def _montar_mensagens(texto_usuario: str) -> list[dict[str, str]]:
+def _montar_mensagens(texto_usuario: str, memorias: list[str]) -> list[dict[str, str]]:
     #? Inicializa a memoria logo no começõ.
     mensagens: list[dict[str, str]] = []
     memorias: list[str] = []
 
     #? try evita a falha na memoria evitando NameError.
     try:
-        memorias = _buscar_memorias_ativas()
         prompt_texto = system_prompt(memorias)
         if prompt_texto:
             mensagens.append({"role": "system", "content": prompt_texto})
     except Exception:
         #? Fallback seguro, se chegar aqui segue sem memoria ou system.
-        pass
-
+        console.print(f"[yellow]⚠️ Falha ao gerar system_prompt: {e}[/yellow]")
+        
     mensagens.extend(historico[-LIMITE_HISTORICO:])
     mensagens.append({'role': 'user', 'content': texto_usuario})
     return mensagens
-
-
 
 def chat_process(texto_usuario: str) -> str:
     global historico
@@ -133,17 +133,66 @@ def chat_process(texto_usuario: str) -> str:
     texto_limpo = texto_usuario.strip()
     if not texto_limpo:
         return ""
-    mensagens_envio = _montar_mensagens(texto_limpo)
+
+    rt = obter_runtime()
+    sessao_id = _obter_sessao_id()
+    memorias: list[str] = []
+    match_acao = None
+
+    if rt is not None and sessao_id:
+        try:
+            ctx = rt.processar_entrada(sessao_id=sessao_id, entrada_usuario=texto_limpo)
+            memorias = [
+                m.conteudo.strip()
+                for m in ctx.get("memorias", [])
+                if getattr(m, "conteudo", "").strip()
+            ][:15]
+            if not memorias:
+                memorias = _buscar_memorias_json_fallback()
+            match_acao = ctx.get("match_acao")
+        except Exception as e:
+            console.print(f"[yellow]⚠️ Falha em processar_entrada, usando fallback: {e}[/yellow]")
+            memorias = _buscar_memorias_ativas(None)
+    else:
+        _buscar_memorias_ativas(None)
+
+    mensagens_envio = _montar_mensagens(texto_limpo, memorias)
 
     try:
-        response = ollama.chat(model="llama3", messages=mensagens_envio)
+        response = ollama.chat(model=MODELO_OLLAMA, messages=mensagens_envio)
         resposta_ia = response['message']['content'].strip()
         historico.append({'role': 'user', 'content': texto_limpo})
         historico.append({'role': 'assistant', 'content': resposta_ia})
         _salvar_historico(historico)
+
+        acao_nome = match_acao.acao.gatilho if match_acao else "nenhuma"
+        if rt is not None and sessao_id:
+            try:
+                rt.finalizar_resposta(
+                    sessao_id=sessao_id,
+                    entrada_usuario=texto_limpo,
+                    resposta_ia=resposta_ia,
+                    acao_disparada=acao_nome,
+                    sucesso=True,
+                )
+            except Exception as e:
+                console.print(f"[yellow]⚠️ Falha ao finalizar resposta no banco: {e}[/yellow]")
+
         return resposta_ia
     except Exception as e:
-        return f"Erro ao connectar {e}"
+        msg_erro = "Erro ao connectar {e}"
+        if rt is not None and sessao_id:
+            try:
+                rt.finalizar_resposta(
+                    sessao_id=sessao_id,
+                    entrada_usuario=texto_limpo,
+                    resposta_ia=msg_erro,
+                    acao_disparada=match_acao.acao.gatilho if match_acao else "nenhuma",
+                    sucesso=False,
+                )
+            except Exception as e:
+                pass
+        return msg_erro
 
 
 def chat_process_sys_acao(texto: str) -> None:
