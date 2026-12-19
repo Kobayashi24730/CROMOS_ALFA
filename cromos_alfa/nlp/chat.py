@@ -31,6 +31,63 @@ CAMINHO_HISTORICO_JSON = BASE_DIR / "historico.json"
 CAMINHO_MEMORIA_JSON = DATA_DIR / "memoria.json"
 MODELO_OLLAMA = os.getenv("MODELO_OLLAMA", "llama3")
 LIMITE_HISTORICO = 16
+MAX_ACOES_PROMPT = int(os.getenv("MAX_ACOES_PROMPT", "80"))
+_STOPWORDS_PT = {
+    "a", "o", "os", "as", "um", "uma", "de", "do", "da", "dos", "das",
+    "em", "no", "na", "nos", "nas", "para", "por", "com", "e", "ou",
+    "que", "me", "meu", "minha", "abrir", "abre", "rodar", "executar",
+}
+
+
+def _extrair_palavras_chave(acao: Any) -> list[str]:
+    bruto = getattr(acao, "palavra_chave", None)
+    if bruto is None:
+        return []
+    if isinstance(bruto, (list, tuple, set)):
+        return [str(p).strip().lower() for p in bruto if str(p).strip()]
+    if isinstance(bruto, str):
+        texto = bruto.strip()
+        if not texto:
+            return []
+        if texto.startswith("["):
+            try:
+                parced = json.loads(texto)
+                if isinstance(parced, list):
+                    return [str(p).strip().lower() for p in parsed if str(p).strip()]
+            except json.JSONDecodeError:
+                pass
+        return [p.strip().lower() for p in re.split(r"[,;|]", texto) if p.strip()]
+    return []
+
+def _selecionar_acoes_para_prompt(
+    texto_usuario: str,
+    acoes_mapa: dict[str, Any],
+    match_acao: Any,
+) -> tuple[list[str], list[str]]:
+    texto_lower = texto_usuario.lower()
+    tokens = set(re.findall(r"\w+", texto_lower))
+
+    gatilho_cpp = ""
+    if match_acao is not None:
+        gatilho_cpp = getattr(getattr(match_acao, "acao", None), "gatilho", "").strip().upper()
+
+    casadas: list[str] = []
+    if gatilho_cpp and gatilho_cpp in acoes_mapa:
+        casadas.append(gatilho_cpp)
+
+    for gatilho in sorted(acoes.mapa.keys()):
+        if gatilho in casadas:
+            continue
+        acao = acoes_mapa[gatilho]
+        gatilho_lower = gatilho.lower()
+        keywords = _extrair_palavras_chave(acao)
+
+        bate_gatilho = gatilho_lower in texto_lower or gatilho_lower in tokens
+        bate_kw = any(kw in texto_lower or kw in tokens for kw in keywords)
+        if bate_gatilho or bate_kw:
+            casadas.append(gatilho)
+    restantes[g for g in sorted(acoes_mapa.keys()) if g not in set(casadas)]
+    return casadas, restantes
 
 def obter_runtime() -> Optional[CromosRuntime]:
     global _runtime, _sessao_atual
@@ -145,22 +202,31 @@ def _montar_mensagens(
         console.print(f"[yellow]⚠️ Falha ao gerar system_prompt: {e}[/yellow]")
 
     if acoes_mapa:
-        nomes_acoes = ", ".join(sorted(acoes_mapa.keys())[:40])
+        casadas, restantes = _selecionar_acoes_para_prompt(texto_usuario, acoes_mapa, match_acao)
+
         dica_match = ""
         if match_acao is not None:
-            gat = getattr(match_acao.acao, "gatilho", "")
+            gat = getattr(getattr(match_acao, "acao", None), "gatilho", "")
             score = getattr(match_acao, "score", 0.0)
             permitida = getattr(match_acao, "permitida_para_role", False)
             dica_match = (
-                f" Candidato do banco para esta entrada: {gat} "
+                f" Candidato do C++ para esta entrada: {gat} "
                 f"(score={score:.2f}, permitida={permitida})."
             )
+
+        partes_acoes: list[str] = []
+        if casadas:
+            partes_acoes.append(f"Compatíveis com a entrada: {', '.join(casadas)}.")
+        partes_acoes.append(
+            f"Todas as ações cadastradas ({len(acoes_mapa)}): {', '.join(casadas + restantes)}."
+        )
+
         mensagens.append({
             "role": "system",
             "content": (
-                "Ações cadastradas no banco: "
-                f"{nomes_acoes}.{dica_match} "
-                "Se for executar uma ação válida, inclua [AÇÃO: NOME_EXATO]."
+                " ".join(partes_acoes)
+                + dica_match
+                + " Se for executar uma ação válida, inclua [AÇÃO: NOME_EXATO]."
             ),
         })
 
