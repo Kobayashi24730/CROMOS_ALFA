@@ -1,3 +1,4 @@
+from typing import Any, Optional
 from rich.columns import Columns
 from rich.console import Console
 from rich.panel import Panel
@@ -6,9 +7,31 @@ import cromos_core
 
 console = Console()
 
-def render_layout_cromos() -> None:
+def _obter_status_nucleo(runtime: Optional[Any]) -> None:
+    if runtime is None:
+        try:
+            from cromos_alfa.nlp.chat import obter_runtime
+            runtime = obter_runtime()
+        except Exception:
+            runtime = None
+    if runtime is None:
+        return "offline (fallback local)"
+
+    try:
+        status_db = getattr(runtime, "status_db", None)
+        if callable(status_db):
+            status = status_db()
+            if isinstance(status, dict):
+                return ", ".join(f"{k}={v}" for k, v in status.items()) if status else "online"
+            if status:
+                return str(status)
+        return "online"
+    except Exception as exc:
+        return f"indisponível ({exc})"
+
+def render_layout_cromos(runtime: Optional[Any]) -> None:
     console.clear()
-    status_cpp = cromos_core.status_cromos()
+    status_cpp = _obter_status_nucleo(runtime)
 
     bloco_esq = (
         "[bold white]Olá! bem vindo.[/bold white]\n\n"

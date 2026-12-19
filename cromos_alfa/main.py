@@ -43,7 +43,7 @@ def fluxo_voz() -> bool:
 
 
 def main():
-    render_layout_cromos()
+    render_layout_cromos(obter_runtime())
 
     while True:
         try:
@@ -55,7 +55,7 @@ def main():
         if not entrada:
             continue
         elif entrada == "/cromos":
-            render_layout_cromos()
+            render_layout_cromos(obter_runtime())
         elif entrada == "/voz":
             continuar = fluxo_voz()
             if not continuar:
