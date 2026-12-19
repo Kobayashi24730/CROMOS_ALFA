@@ -26,7 +26,7 @@ void AcoesEngine::cadastrarAcao(
 std::vector<AcaoDefinicao> AcoesEngine::listarAtivas() {
     pqxx::work txn(db.getConnection());
     auto res = txn.exec(
-        "SELECT id, gatilho, tipo_acao, alvo, requer_confirmacao, permitido_user "
+        "SELECT id, gatilho, palavras_chave, tipo_acao, alvo, requer_confirmacao, permitido_user "
         "FROM acoes "
         "WHERE ativo = TRUE "
         "ORDER BY id ASC"
@@ -35,9 +35,16 @@ std::vector<AcaoDefinicao> AcoesEngine::listarAtivas() {
     std::vector<AcaoDefinicao> acoes;
     acoes.reserve(res.size());
     for (const auto& row : res) {
+        std::vector<std::string> keywords;
+        if (!row[2].is_null()) {
+            const auto arr = row[2].as_sql_array<std::string>();
+            keywords.assign(arr.begin(), arr.end());
+        }
+
         acoes.push_back({
             row[0].as<long long>(),
             row[1].as<std::string>(),
+            std::move(keywords),
             row[2].as<std::string>(),
             row[3].as<std::string>(),
             row[4].as<bool>(),
