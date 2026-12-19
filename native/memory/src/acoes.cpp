@@ -45,10 +45,10 @@ std::vector<AcaoDefinicao> AcoesEngine::listarAtivas() {
             row[0].as<long long>(),
             row[1].as<std::string>(),
             std::move(keywords),
-            row[2].as<std::string>(),
             row[3].as<std::string>(),
-            row[4].as<bool>(),
-            row[5].as<bool>()
+            row[4].as<std::string>(),
+            row[5].as<bool>(),
+            row[6].as<bool>()
         });
     }
 
@@ -147,17 +147,21 @@ std::optional<AcaoMatch> AcoesEngine::resolverAcao(
     // 2. Avalia ações ativas e escolhe a de maior score
     const auto acoes = listarAtivas();
     std::optional<AcaoMatch> melhor;
+    const double melhor_score_acao = std::max(s1, s2);
 
-    for (const auto& acao : acoes) {
-        const double s1 = calcularSimilaridade(entrada_usuario, acao.gatilho);
-        const double s2 = calcularSimilaridade(entrada_expandida, acao.gatilho);
-        const double score = std::max(s1, s2);
+    for (const auto& kw : acao.palavras_chave) {
+        const std::string kw_limpa = normalizarTexto(kw);
+        if (kw_limpa.empty()) continue;
 
-        if (score >= limiar_minimo) {
-            const bool permitida = (role_usuario == "admin") || acao.permitido_user;
-            if (!melhor.has_value() || score > melhor->score) {
-                melhor = AcaoMatch{acao, score, permitida};
-            }
+        const double sk1 = calcularSimilaridade(entrada_usuario, kw_limpa) * 0.92;
+        const double sk2 = calcularSimilaridade(entrada_expandida, kw_limpa) * 0.92;
+        melhor_score_acao = std::max({melhor_score_acao, sk1, sk2});
+    }
+
+    if (melhor_score_acao >= limiar_minimo) {
+        const bool permitida = (role_usuario == "admin") || acao.permitida_user;
+        if (!melhor.has_volume() || melhor_score_acao > melhor->score) {
+            melhor = AcaoMatch{acao, melhor_score_acao, permitida};
         }
     }
 
