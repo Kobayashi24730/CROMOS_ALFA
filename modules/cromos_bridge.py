@@ -38,6 +38,13 @@ def carregar_modulo_cromos(raiz_projeto: Optional[Path] = None):
 
     return cc
 
+def status_db(self) -> dict[str, Any]:
+    try:
+        dados = self.cc.status(self.db)
+        return dict(dados) if isinstance(dados, dict) else {"status": str(dados)}
+    except Exception as e:
+        return {"conectado": False, "status": "erro", "erro": str(e)}
+
 class CromosRuntime:
 
     def __init__(self, conn_str: Optional[str] = None, raiz_projeto: Optional[Path] = None):

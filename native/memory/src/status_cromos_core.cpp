@@ -7,12 +7,15 @@ namespace py = pybind11;
 static py::dict status_cromos_py(Database* db = nullptr) {
     py::dict info;
     info["module"] = "cromos_core";
-    info["backend"] = "cmake_liqpqxx";
-    info["ambiente_ok"] = verificar_ambiente_db();
+    info["backend"] = "cmake_lipqxx";
+
+    localizarECarregarDotEnv();
+    const char* db_url = std::getenv("DATABASE_URL");
+    info["ambiente_ok"] = (db_url != nullptr && *db_url != '\0');
 
     if (db == nullptr) {
         info["conectado"] = false;
-        info["status"] "sem_conexao";
+        info["status"] = "sem_conexao";
         return info;
     }
 
@@ -33,7 +36,7 @@ static py::dict status_cromos_py(Database* db = nullptr) {
             info["database"] = row[0].as<std::string>();
             info["usuario"] = row[1].as<std::string>();
             info["versao_pg"] = row[2].as<std::string>();
-        } catch (const& std::exception& e) {
+        } catch (const std::exception& e) {
             info["status"] = "erro_consulta";
             info["erro"] = e.what();
         }
