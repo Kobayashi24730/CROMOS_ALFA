@@ -44,6 +44,7 @@ PYBIND11_MODULE(cromos_core, m) {
     );
 
     py::class_<Database>(m, "Database")
+        .def(py::init<>(), "Conecta usando DATABASE_URL resolvida pelo C++")
         .def(py::init<const std::string&>(), py::arg("conn_string"))
         .def("is_connected", &Database::isConnected)
         .def("criar_sessao", &Database::criarSessao);

@@ -33,17 +33,16 @@ def carregar_modulo_cromos(raiz_projeto: Optional[Path] = None):
 
     import cromos_core as cc
 
-    if not cc.verificar_ambiente_db():
+    if hasattr(cc, "verificar_ambiente_db"):
+        ok = cc.verificar_ambiente_db()
+    elif hasattr(cc, "iniciar_core"):
+        ok = cc.iniciar_core()
+    else:
+        ok = bool(os.environ.get("DATABASE_URL"))
+    if not ok:
         raise RuntimeError("Ambiente do banco invalido: verifique DATABASE_URL no .env")
 
     return cc
-
-def status_db(self) -> dict[str, Any]:
-    try:
-        dados = self.cc.status(self.db)
-        return dict(dados) if isinstance(dados, dict) else {"status": str(dados)}
-    except Exception as e:
-        return {"conectado": False, "status": "erro", "erro": str(e)}
 
 class CromosRuntime:
 
@@ -109,3 +108,10 @@ class CromosRuntime:
             sucesso,
         )
         return evento_id
+
+    def status_db(self) -> dict[str, Any]:
+        try:
+            dados = self.cc.status(self.db)
+            return dict(dados) if isinstance(dados, dict) else {"status": str(dados)}
+        except Exception as e:
+            return {"conectado": False, "status": "erro", "erro": str(e)}

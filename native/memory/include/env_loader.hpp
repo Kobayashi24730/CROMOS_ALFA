@@ -1,3 +1,4 @@
+#pragma once
 #include <iostream>
 #include <cstdlib>
 #include <fstream>
@@ -66,21 +67,20 @@ namespace {
     
         }
         return true;
-    }
+    }    
     
-    
-    void localizarECarregarDotEnv() {
-        fs::path atual = fs::current_path();
-        for (int i=0; i < 6; i++) {
-            fs::path candidato = atual / ".env";
-            if (fs::exists(candidato) && carregarDotEnv(candidato)) {
-                return;
-            }
-            if (!atual.has_parent_path() || atual.parent_path() == atual) {
-                break;
-            }
-            atual = atual.parent_path();
-        }
-    } 
-
 } //? namespace
+
+inline void localizarECarregarDotEnv() {
+    fs::path atual = fs::current_path();
+    for (int i=0; i < 6; i++) {
+        fs::path candidato = atual / ".env";
+        if (fs::exists(candidato) && carregarDotEnv(candidato)) {
+            return;
+        }
+        if (!atual.has_parent_path() || atual.parent_path() == atual) {
+            break;
+        }
+        atual = atual.parent_path();
+    }
+} 

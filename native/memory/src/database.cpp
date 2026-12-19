@@ -1,8 +1,24 @@
 #include "database.hpp"
+#include "env_loader.hpp"
+#include <cstdlib>
 #include <memory>
 #include <stdexcept>
 
 //! ainda não e thread-safe com sicronização em std::mutex ou py::gil_scoped_release.
+
+
+namespace {
+    std::string resolverConnStringAmbiente() {
+        localizarECarregarDotEnv();
+        const char* connUrl = std::getenv("DATABASE_URL");
+        if (connUrl == nullptr || *connUrl == '\0') {
+            throw std::runtime_error("DATABASE_URL não configurada no ambiente ou .env.");
+        }
+        return std::string(connUrl);
+    }
+} // namespace
+
+Database::Database() : Database(resolverConnStringAmbiente()) {}
 
 Database::Database(const std::string& connString) {
     conn = std::make_unique<pqxx::connection>(connString);
