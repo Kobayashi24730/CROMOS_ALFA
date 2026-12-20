@@ -3,11 +3,15 @@ from typing import Optional, Any
 import json
 import os
 import re
+import shlex
+import subprocess
+import sys
+import urllib.parse
+import webbrowser
 import dotenv
 import ollama
 from rich.console import Console
-import sys
-from pathlib import Path
+import time
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 if str(BASE_DIR) not in sys.path:
@@ -24,8 +28,11 @@ _runtime: Optional[CromosRuntime] = None
 _sessao_atual: Optional[str] = None
 _ultimo_match_acao: Any = None
 _ultimo_evento_id: Optional[int] = None
+_ultima_entrada_usuario: str = ""
+_runtime_falhou_em: Optional[float] = None
+_tentativa_runtime_feita: bool = False
 
-BASE_DIR = Path(__file__).resolve().parents[2]
+COOLDOWN_RUNTIME_SEG = float(os.getenv("COOLDOWN_RUNTIME_SEG", "60"))
 DATA_DIR = BASE_DIR / "data"
 CAMINHO_HISTORICO_JSON = BASE_DIR / "historico.json"
 CAMINHO_MEMORIA_JSON = DATA_DIR / "memoria.json"
@@ -40,7 +47,9 @@ _STOPWORDS_PT = {
 
 
 def _extrair_palavras_chave(acao: Any) -> list[str]:
-    bruto = getattr(acao, "palavra_chave", None)
+    bruto = getattr(acao, "palavras_chave", None)
+    if bruto is None:
+        bruto = getattr(acao, "palavra_chave", None)
     if bruto is None:
         return []
     if isinstance(bruto, (list, tuple, set)):
@@ -51,13 +60,14 @@ def _extrair_palavras_chave(acao: Any) -> list[str]:
             return []
         if texto.startswith("["):
             try:
-                parced = json.loads(texto)
-                if isinstance(parced, list):
+                parsed = json.loads(texto)
+                if isinstance(parsed, list):
                     return [str(p).strip().lower() for p in parsed if str(p).strip()]
             except json.JSONDecodeError:
                 pass
         return [p.strip().lower() for p in re.split(r"[,;|]", texto) if p.strip()]
     return []
+
 
 def _selecionar_acoes_para_prompt(
     texto_usuario: str,
@@ -65,7 +75,7 @@ def _selecionar_acoes_para_prompt(
     match_acao: Any,
 ) -> tuple[list[str], list[str]]:
     texto_lower = texto_usuario.lower()
-    tokens = set(re.findall(r"\w+", texto_lower))
+    tokens = {t for t in re.findall(r"\w+", texto_lower) if t not in _STOPWORDS_PT}
 
     gatilho_cpp = ""
     if match_acao is not None:
@@ -75,7 +85,7 @@ def _selecionar_acoes_para_prompt(
     if gatilho_cpp and gatilho_cpp in acoes_mapa:
         casadas.append(gatilho_cpp)
 
-    for gatilho in sorted(acoes.mapa.keys()):
+    for gatilho in acoes_mapa.keys():
         if gatilho in casadas:
             continue
         acao = acoes_mapa[gatilho]
@@ -86,28 +96,56 @@ def _selecionar_acoes_para_prompt(
         bate_kw = any(kw in texto_lower or kw in tokens for kw in keywords)
         if bate_gatilho or bate_kw:
             casadas.append(gatilho)
-    restantes[g for g in sorted(acoes_mapa.keys()) if g not in set(casadas)]
-    return casadas, restantes
 
-def obter_runtime() -> Optional[CromosRuntime]:
-    global _runtime, _sessao_atual
+    usadas = set(casadas)
+    restantes_todas = [g for g in acoes_mapa.keys() if g not in usadas]
+    orcamento = max(0, MAX_ACOES_PROMPT - len(casadas))
+    return casadas, restantes_todas[:orcamento]
+
+def resetar_runtime(limpar_cooldown: bool = True) -> None:
+    global _runtime, _sessao_atual, _runtime_falhou_em, _tentativa_runtime_feita
+    _runtime = None
+    _sessao_atual = None
+    _tentativa_runtime_feita = False
+    if limpar_cooldown:
+        _runtime_falhou_em = None
+
+def obter_runtime(forcar_tentativa: bool = False) -> Optional[CromosRuntime]: 
+    global _runtime, _sessao_atual, _runtime_falhou_em, _tentativa_runtime_feita 
+
     if _runtime is not None:
         return _runtime
+
+    agora = time.monotonic()
+    if not forcar_tentativa and _tentativa_runtime_feita and _runtime_falhou_em is not None:
+        if (agora - _runtime_falhou_em) < COOLDOWN_RUNTIME_SEG:
+            return None
+
+    _tentativa_runtime_feita = True
+
     try:
         _runtime = CromosRuntime(raiz_projeto=BASE_DIR)
         _sessao_atual = _runtime.iniciar_sessao("Sessao CROMOS")
+        _runtime_falhou_em = None
         return _runtime
     except Exception as e:
-        console.print(f"[yellow]⚠️ Runtime C++ indisponível, usando fallback local: {e}[/yellow]")
+        _runtime_falhou_em = agora
+        console.print(
+            f"[yellow]⚠️ Runtime C++ indisponível, usando fallback local "
+            f"(nova tentativa em {int(COOLDOWN_RUNTIME_SEG)}s): {e}[/yellow]"
+        )
         _runtime = None
         return None
 
+
 def _obter_sessao_id() -> Optional[str]:
-    rt = obter_runtime()
-    return _sessao_atual if rt is not None else None
+    runtime = rt if rt is not None else obter_runtime()
+    return _sessao_atual if runtime is not None else None
+
 
 def _obter_ultimo_evento_id() -> Optional[int]:
     return _ultimo_evento_id
+
 
 def _carregar_historico() -> list[dict[str, str]]:
     if CAMINHO_HISTORICO_JSON.exists():
@@ -116,32 +154,36 @@ def _carregar_historico() -> list[dict[str, str]]:
                 dados = json.load(arquivo)
                 if isinstance(dados, list):
                     return [
-                        item for item in dados if isinstance(item, dict) and item.get("role") in ["user", "assistant"] and isinstance(item.get("content"), str)
+                        item for item in dados
+                        if isinstance(item, dict)
+                        and item.get("role") in ["user", "assistant"]
+                        and isinstance(item.get("content"), str)
                     ]
         except (json.JSONDecodeError, OSError):
             pass
     return []
 
-def _salvar_historico(historico: list[dict[str, str]]) -> None:
+
+def _salvar_historico(historico_atual: list[dict[str, str]]) -> None:
     try:
         CAMINHO_HISTORICO_JSON.parent.mkdir(parents=True, exist_ok=True)
         with CAMINHO_HISTORICO_JSON.open("w", encoding="utf-8") as arquivo:
-            json.dump(historico, arquivo, ensure_ascii=False, indent=2)
+            json.dump(historico_atual, arquivo, ensure_ascii=False, indent=2)
     except OSError:
         pass
+
 
 def _buscar_memorias_json_fallback() -> list[str]:
     if not CAMINHO_MEMORIA_JSON.exists():
         return []
-
     try:
         raw = json.loads(CAMINHO_MEMORIA_JSON.read_text(encoding="utf-8"))
-        itens = raw.get("memorias", []) if isinstance(raw, dict) else raw 
+        itens = raw.get("memorias", []) if isinstance(raw, dict) else raw
         if not isinstance(itens, list):
             return []
         fatos: list[str] = []
         for item in itens:
-            if isinstance(item, str) and  item.strip():
+            if isinstance(item, str) and item.strip():
                 fatos.append(item.strip())
             elif isinstance(item, dict):
                 for chave in ("conteudo", "fato", "memoria", "texto", "valor"):
@@ -153,18 +195,23 @@ def _buscar_memorias_json_fallback() -> list[str]:
     except (OSError, json.JSONDecodeError):
         return []
 
+
 def _mapa_acoes_db(rt: Optional[CromosRuntime]) -> dict[str, Any]:
     mapa: dict[str, Any] = {}
     if rt is None:
         return mapa
     try:
-        for acao in rt.acoes.listar_ativas():
+        listar = getattr(rt.acoes, "listar_ativas", None)
+        if not callable(listar):
+            return mapa
+        for acao in listar():
             gatilho = getattr(acao, "gatilho", "").strip().upper()
-            if gatilho:
+            if gatilho and gatilho not in mapa:
                 mapa[gatilho] = acao
     except Exception as e:
         console.print(f"[yellow]⚠️ Falha ao listar ações no banco: {e}[/yellow]")
     return mapa
+
 
 def _buscar_memorias_ativas(rt: Optional[CromosRuntime]) -> list[str]:
     if rt is not None:
@@ -178,10 +225,11 @@ def _buscar_memorias_ativas(rt: Optional[CromosRuntime]) -> list[str]:
                 return memorias_db[:15]
         except Exception as e:
             console.print(f"[yellow]⚠️ Falha ao ler memórias do banco, usando fallback JSON: {e}[/yellow]")
-
     return _buscar_memorias_json_fallback()
 
+
 historico: list[dict[str, str]] = _carregar_historico()
+
 
 def _montar_mensagens(
     texto_usuario: str,
@@ -189,21 +237,17 @@ def _montar_mensagens(
     acoes_mapa: dict[str, Any],
     match_acao: Any,
 ) -> list[dict[str, str]]:
-    #? Inicializa a memoria logo no começõ.
     mensagens: list[dict[str, str]] = []
-
-    #? try evita a falha na memoria evitando NameError.
     try:
-        prompt_texto = system_prompt(memorias)
+        acoes_fonte = acoes_mapa if acoes_mapa else ([] if rt is not None else None)
+        prompt_texto = system_prompt(memorias, acoes=acoes_fonte)
         if prompt_texto:
             mensagens.append({"role": "system", "content": prompt_texto})
     except Exception as e:
-        #? Fallback seguro, se chegar aqui segue sem memoria ou system.
         console.print(f"[yellow]⚠️ Falha ao gerar system_prompt: {e}[/yellow]")
 
     if acoes_mapa:
         casadas, restantes = _selecionar_acoes_para_prompt(texto_usuario, acoes_mapa, match_acao)
-
         dica_match = ""
         if match_acao is not None:
             gat = getattr(getattr(match_acao, "acao", None), "gatilho", "")
@@ -218,29 +262,124 @@ def _montar_mensagens(
         if casadas:
             partes_acoes.append(f"Compatíveis com a entrada: {', '.join(casadas)}.")
         partes_acoes.append(
-            f"Todas as ações cadastradas ({len(acoes_mapa)}): {', '.join(casadas + restantes)}."
+            f"Ações cadastradas ({len(acoes_mapa)}): {', '.join(casadas + restantes)}."
         )
-
         mensagens.append({
             "role": "system",
-            "content": (
-                " ".join(partes_acoes)
-                + dica_match
-                + " Se for executar uma ação válida, inclua [AÇÃO: NOME_EXATO]."
-            ),
+            "content": " ".join(partes_acoes) + dica_match + " Se for executar uma ação válida, inclua [AÇÃO: NOME_EXATO].",
         })
 
     mensagens.extend(historico[-LIMITE_HISTORICO:])
-    mensagens.append({'role': 'user', 'content': texto_usuario})
+    mensagens.append({"role": "user", "content": texto_usuario})
     return mensagens
 
+
+def _extrair_termo_busca(texto_ia: str, entrada_usuario: str) -> str:
+    m_arg = re.search(r"\[A[CÇ][AÃ]O:\s*[^\]|:]+\s*[|:]\s*(.+?)\]", texto_ia, re.IGNORECASE)
+    if m_arg and m_arg.group(1).strip():
+        return m_arg.group(1).strip()
+
+    texto = (entrada_usuario or "").strip()
+    if not texto:
+        return ""
+
+    padroes = [
+        r"(?:pesquisar|buscar|procurar|google|youtube)\s+(?:por\s+|no\s+google\s+|no\s+youtube\s+)?(.+)$",
+        r"(?:abre|abrir|toca|tocar)\s+(.+?)\s+(?:no\s+youtube|no\s+google)$",
+    ]
+    for padrao in padroes:
+        m = re.search(padrao, texto, re.IGNORECASE)
+        if m and m.group(1).strip():
+            return m.group(1).strip(" .!?")
+    return texto
+
+
+def _resolver_url_busca(alvo: str, termo: str) -> str:
+    alvo_limpo = alvo.strip()
+    termo_limpo = termo.strip()
+    if not termo_limpo:
+        return alvo_limpo
+
+    encoded = urllib.parse.quote_plus(termo_limpo)
+    for token in ("{query}", "{termo}", "{q}", "{search}", "%s"):
+        if token in alvo_limpo:
+            return alvo_limpo.replace(token, encoded)
+
+    parsed = urllib.parse.urlparse(alvo_limpo)
+    qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+    host = parsed.netloc.lower()
+
+    if "google." in host:
+        if "/search" not in parsed.path:
+            return f"https://www.google.com/search?q={encoded}"
+        qs["q"] = [termo_limpo]
+        return parsed._replace(query=urllib.parse.urlencode(qs, doseq=True)).geturl()
+
+    if "youtube.com" in host or "youtu.be" in host:
+        if "/results" not in parsed.path:
+            return f"https://www.youtube.com/results?search_query={encoded}"
+        qs["search_query"] = [termo_limpo]
+        return parsed._replace(query=urllib.parse.urlencode(qs, doseq=True)).geturl()
+
+    for chave in ("q", "query", "search_query", "s"):
+        if chave in qs and not qs[chave][0]:
+            qs[chave] = [termo_limpo]
+            return parsed._replace(query=urllib.parse.urlencode(qs, doseq=True)).geturl()
+
+    return alvo_limpo
+
+
+def _executar_acao_tipada(tipo_acao: str, alvo: str, texto_ia: str, entrada_usuario: str) -> None:
+    tipo = (tipo_acao or "").strip().lower()
+    alvo_limpo = (alvo or "").strip()
+    if not alvo_limpo:
+        console.print("[yellow]⚠️ Ação sem alvo configurado.[/yellow]")
+        return
+
+    if tipo == "abrir_url":
+        termo = _extrair_termo_busca(texto_ia, entrada_usuario)
+        url = _resolver_url_busca(alvo_limpo, termo)
+        if not url.startswith(("http://", "https://")):
+            url = f"https://{url}"
+        console.print(f"[bold #4cc2ff]🌐 Abrindo URL:[/bold #4cc2ff] {url}")
+        webbrowser.open(url)
+        return
+
+    if tipo == "exec_app":
+        console.print(f"[bold #4cc2ff]🪟 Abrindo app:[/bold #4cc2ff] {alvo_limpo}")
+        try:
+            if os.path.exists(alvo_limpo) and " " not in alvo_limpo:
+                os.startfile(alvo_limpo)
+            else:
+                subprocess.Popen(shlex.split(alvo_limpo, posix=False), shell=False)
+        except OSError:
+            subprocess.Popen(alvo_limpo, shell=True)
+        return
+
+    if tipo == "comando_sistema":
+        if re.search(r"\b(shutdown|restart|del|rmdir|format)\b", alvo_limpo, re.IGNORECASE):
+            resp = input(f"Confirmar comando '{alvo_limpo}' [s/N]? ").strip().lower()
+            if resp not in ("s", "sim"):
+                console.print("[yellow]Cancelado.[/yellow]")
+                return
+        console.print(f"[bold #4cc2ff]⚙️ Comando:[/bold #4cc2ff] {alvo_limpo}")
+        subprocess.Popen(shlex.split(alvo_limpo, posix=False), shell=False)
+        return
+
+    if alvo_limpo.startswith(("http://", "https://")):
+        webbrowser.open(alvo_limpo)
+    else:
+        subprocess.Popen(alvo_limpo, shell=True)
+
+
 def chat_process(texto_usuario: str) -> str:
-    global historico, _ultimo_match_acao, _ultimo_evento_id
+    global historico, _ultimo_match_acao, _ultimo_evento_id, _ultima_entrada_usuario
 
     texto_limpo = texto_usuario.strip()
     if not texto_limpo:
         return ""
 
+    _ultima_entrada_usuario = texto_limpo
     rt = obter_runtime()
     sessao_id = _obter_sessao_id()
     memorias: list[str] = []
@@ -269,11 +408,10 @@ def chat_process(texto_usuario: str) -> str:
 
     try:
         response = ollama.chat(model=MODELO_OLLAMA, messages=mensagens_envio)
-        resposta_ia = response['message']['content'].strip()
-        historico.append({'role': 'user', 'content': texto_limpo})
-        historico.append({'role': 'assistant', 'content': resposta_ia})
+        resposta_ia = response["message"]["content"].strip()
+        historico.append({"role": "user", "content": texto_limpo})
+        historico.append({"role": "assistant", "content": resposta_ia})
         _salvar_historico(historico)
-
 
         acao_disparada = (
             match_acao.acao.gatilho
@@ -297,25 +435,35 @@ def chat_process(texto_usuario: str) -> str:
         msg_erro = f"Erro ao connectar {e}"
         if rt is not None and sessao_id:
             try:
-                _ultimo_evento_id =  rt.finalizar_resposta(
+                _ultimo_evento_id = rt.finalizar_resposta(
                     sessao_id=sessao_id,
                     entrada_usuario=texto_limpo,
                     resposta_ia=msg_erro,
                     acao_disparada=match_acao.acao.gatilho if match_acao else "nenhuma",
                     sucesso=False,
                 )
-            except Exception as e:
+            except Exception:
                 pass
         return msg_erro
 
 
-def chat_process_sys_acao(texto: str) -> None:
-    #? Regrex antes de tudo extrai o nome correto.
+def chat_process_sys_acao(texto: str, entrada_usuario: Optional[str] = None) -> None:
     match = re.search(r"\[A[CÇ][AÃ]O:\s*(.+?)\]", texto, re.IGNORECASE)
     nome: Optional[str] = match.group(1).strip().upper() if match else None
 
     rt = obter_runtime()
-    acoes_mapa = _mapa_acoes_db(rt)
+    entrada = (entrada_usuario or _ultima_entrada_usuario).strip()
+
+    # Se o modelo não emitiu tag, consulta o resolver do C++ diretamente
+    if nome is None and rt is not None and entrada:
+        resolver = getattr(rt.acoes, "resolver_acao", None)
+        if callable(resolver):
+            try:
+                m_cpp = resolver(entrada)
+                if m_cpp is not None and getattr(m_cpp, "permitida_para_role", False) and getattr(m_cpp, "score", 0.0) >= 0.9:
+                    nome = m_cpp.acao.gatilho.strip().upper()
+            except Exception:
+                pass
 
     if nome is None and _ultimo_match_acao is not None:
         if getattr(_ultimo_match_acao, "permitida_para_role", False) and getattr(_ultimo_match_acao, "score", 0.0) >= 0.9:
@@ -325,6 +473,7 @@ def chat_process_sys_acao(texto: str) -> None:
     elif nome is None:
         return
 
+    acoes_mapa = _mapa_acoes_db(rt)
     acao_db = acoes_mapa.get(nome)
     if acao_db is not None:
         if _ultimo_match_acao is not None and getattr(_ultimo_match_acao.acao, "gatilho", "").upper() == nome:
@@ -336,17 +485,15 @@ def chat_process_sys_acao(texto: str) -> None:
         tipo = getattr(acao_db, "tipo_acao", "")
         alvo = getattr(acao_db, "alvo", "") or getattr(acao_db, "comando", "")
         console.print(f"[bold #4cc2ff]🗄️ Ação do banco:[/bold #4cc2ff] {nome} ({tipo}) -> {alvo}")
-        if alvo:
-            os.system(alvo)
+        _executar_acao_tipada(tipo, alvo, texto, entrada)
         return
-    
-    # Fallback de transição apenas para gatilhos ainda não migrados para a tabela `acoes`
-    comando = acoes_disponiveis.get(nome)
 
+    comando = acoes_disponiveis.get(nome)
     if not comando:
         console.print(f"[yellow]⚠️ Ação '{nome}' reconhecida pela CROMOS mas não mapeada.[/yellow]")
         console.print("-" * 30)
-        return        
+        return
 
     console.print(f"[bold #4cc2ff]🪟 Executando:[/bold #4cc2ff] {nome} -> {comando}")
-    os.system(comando)
+    tipo_legado = "abrir_url" if comando.startswith(("http://", "https://")) else "comando_sistema"
+    _executar_acao_tipada(tipo_legado, comando, texto, entrada)

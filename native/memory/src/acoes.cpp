@@ -149,11 +149,11 @@ std::optional<AcaoMatch> AcoesEngine::resolverAcao(
     std::optional<AcaoMatch> melhor;
     const double melhor_score_acao = std::max(s1, s2);
 
-    for (const auto& kw : acao.palavras_chave) {
+    for (const auto& acao : acoes) {
         const std::string kw_limpa = normalizarTexto(kw);
         if (kw_limpa.empty()) continue;
 
-        const double sk1 = calcularSimilaridade(entrada_usuario, kw_limpa) * 0.92;
+        const double sk1 = calcularSimilaridade(ent rada_usuario, kw_limpa) * 0.92;
         const double sk2 = calcularSimilaridade(entrada_expandida, kw_limpa) * 0.92;
         melhor_score_acao = std::max({melhor_score_acao, sk1, sk2});
     }

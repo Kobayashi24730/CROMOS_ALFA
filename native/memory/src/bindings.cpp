@@ -13,7 +13,7 @@
 #include "memoria.hpp"
 #include "mensagens.hpp"
 #include "sessoes_config.hpp"
-#include "status_cromos_core.cpp"
+#include "status_cromos_core.hpp"
 
 namespace py = pybind11;
 
@@ -211,4 +211,7 @@ PYBIND11_MODULE(cromos_core, m) {
         py::arg("db") = nullptr,
         "Alias de compatibilidade para status()"
     );
+
+    m.def("status_db", &cromos::status_db, py::arg("db"));
+
 }
