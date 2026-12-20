@@ -6,32 +6,48 @@
 #include <string>
 #include <filesystem>
 
-namespace fs = std::filesystem;
+namespace cromos::env {
+    namespace fs = std::filesystem;
 
-namespace {
-    std::string trim(const std::string& s) {
+    inline std::string trim(const std::string& s) {
         const auto inicio = s.find_first_not_of(" \t\r\n");
         if (inicio == std::string::npos) return "";
         const auto fim = s.find_last_not_of(" \t\r\n");
         return s.substr(inicio, fim - inicio + 1);
     }
 
-    std::string removerAspas(const std::string& s) {
+    inline std::string removerAspas(const std::string& s) {
         if (s.size() >=2 && ((s.front() == '"' && s.back() == '"') || (s.front() == '\'' && s.back() == '\''))) {
             return s.substr(1, s.size() - 2);
         }
         return s;
     }
     
-    void definirVariavelAmbiente(const std::string& chave, const std::string& valor) {
+    inline void definirVariavelAmbiente(const std::string& chave, const std::string& valor) {
         #ifdef _WIN32
             _putenv_s(chave.c_str(), valor.c_str());
         #else
-            setenv(chave.c_str(), valor.c_str(), 1);
+            setenv(chave.c_str(), valor.c_str(), 0);
         #endif 
     }
     
-    bool carregarDotEnv(const fs::path& caminhoEnv) {
+    inline std::string ler_env_seguro(const char* chave) {
+        #if defined(_WIN32)
+            char* buf = nullptr;
+            size_t len = 0;
+            if (_dupenv_s(&buf, &len, chave) == 0 && buf != nullptr) {
+                std::string valor(buf);
+                free(buf);
+                return valor;
+            }
+            return {};
+        #else
+            const char* val = std::getenv(chave);
+            return val ? std::string(val) : std::string{};
+        #endif
+    }
+    
+    inline bool carregarDotEnv(const fs::path& caminhoEnv) {
         std::ifstream arquivo(caminhoEnv);
         if (!arquivo.is_open()) {
             return false;
@@ -61,7 +77,7 @@ namespace {
             }
     
             //? So define se ainda não existir no ambiente.
-            if(std::getenv(chave.c_str()) == nullptr) {
+            if(ler_env_seguro(chave.c_str()).empty()) {
                 definirVariavelAmbiente(chave, valor);
             }
     
@@ -69,18 +85,18 @@ namespace {
         return true;
     }    
     
+    inline void localizarECarregarDotEnv(const fs::path& inicio = fs::current_path()) {
+        fs::path atual = inicio;
+        for (int i=0; i < 6; i++) {
+            const fs::path candidato = atual / ".env";
+            if (fs::exists(candidato) && carregarDotEnv(candidato)) {
+                return;
+            }
+            if (!atual.has_parent_path() || atual.parent_path() == atual) {
+                break;
+            }
+            atual = atual.parent_path();
+        }
+    } 
 } //? namespace
 
-inline void localizarECarregarDotEnv() {
-    fs::path atual = fs::current_path();
-    for (int i=0; i < 6; i++) {
-        fs::path candidato = atual / ".env";
-        if (fs::exists(candidato) && carregarDotEnv(candidato)) {
-            return;
-        }
-        if (!atual.has_parent_path() || atual.parent_path() == atual) {
-            break;
-        }
-        atual = atual.parent_path();
-    }
-} 

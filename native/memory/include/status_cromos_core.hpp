@@ -5,7 +5,7 @@
 namespace cromos {
     inline std::string status_db(Database& db) {
         try {
-            pqxx:work txn(db.getConnection());
+            pqxx::work txn(db.getConnection());
             auto row = txn.exec("SELECT current_database(), current_user").one_row();
             txn.commit();
             return "online (" + row[0].as<std::string>() + " @ " + row[1].as<std::string>() + ")";  

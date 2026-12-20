@@ -35,16 +35,9 @@ std::vector<AcaoDefinicao> AcoesEngine::listarAtivas() {
     std::vector<AcaoDefinicao> acoes;
     acoes.reserve(res.size());
     for (const auto& row : res) {
-        std::vector<std::string> keywords;
-        if (!row[2].is_null()) {
-            const auto arr = row[2].as_sql_array<std::string>();
-            keywords.assign(arr.begin(), arr.end());
-        }
-
-        acoes.push_back({
+        acoes.push_back(AcaoDefinicao{
             row[0].as<long long>(),
             row[1].as<std::string>(),
-            std::move(keywords),
             row[3].as<std::string>(),
             row[4].as<std::string>(),
             row[5].as<bool>(),
@@ -123,7 +116,7 @@ std::optional<AcaoMatch> AcoesEngine::resolverAcao(
     const std::string& role_usuario,
     double limiar_minimo
 ) {
-    // 1. Busca palavras aprendidas para enriquecer termos conhecidos pelo usuário
+    //? Busca palavras aprendidas para enriquecer termos conhecidos pelo usuário
     std::string entrada_expandida = entrada_usuario;
     {
         pqxx::work txn(db.getConnection());
@@ -144,25 +137,22 @@ std::optional<AcaoMatch> AcoesEngine::resolverAcao(
         }
     }
 
-    // 2. Avalia ações ativas e escolhe a de maior score
+    //? Avalia ações ativas e escolhe a de maior score
     const auto acoes = listarAtivas();
     std::optional<AcaoMatch> melhor;
-    const double melhor_score_acao = std::max(s1, s2);
-
+    
     for (const auto& acao : acoes) {
-        const std::string kw_limpa = normalizarTexto(kw);
-        if (kw_limpa.empty()) continue;
+        const double s1 = calcularSimilaridade(entrada_usuario, acao.gatilho);
+        const double s2 = calcularSimilaridade(entrada_expandida, acao.gatilho);
+        double melhor_score_acao = std::max(s1, s2);
 
-        const double sk1 = calcularSimilaridade(ent rada_usuario, kw_limpa) * 0.92;
-        const double sk2 = calcularSimilaridade(entrada_expandida, kw_limpa) * 0.92;
-        melhor_score_acao = std::max({melhor_score_acao, sk1, sk2});
-    }
-
-    if (melhor_score_acao >= limiar_minimo) {
-        const bool permitida = (role_usuario == "admin") || acao.permitida_user;
-        if (!melhor.has_volume() || melhor_score_acao > melhor->score) {
-            melhor = AcaoMatch{acao, melhor_score_acao, permitida};
+        if (melhor_score_acao >= limiar_minimo) {
+            const bool permitida = (role_usuario == "admin") || acao.permitido_user;
+            if (!melhor.has_value() || melhor_score_acao > melhor->score) {
+                melhor = AcaoMatch{acao, melhor_score_acao, permitida};
+            }
         }
+
     }
 
     return melhor;

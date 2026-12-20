@@ -20,7 +20,7 @@ namespace py = pybind11;
 namespace {
 
 bool iniciar_core() {
-    localizarECarregarDotEnv();
+    cromos::env::localizarECarregarDotEnv();
     const char* db_url = std::getenv("DATABASE_URL");
     return (db_url != nullptr && *db_url != '\0');
 }
@@ -197,12 +197,6 @@ PYBIND11_MODULE(cromos_core, m) {
             py::arg("ator_role") = "user"
         );
 
-    m.def(
-        "status",
-        &status_cromos_py,
-        py::arg("db") = nullptr,
-        "Retorna o status do modulo cromos_core e da conexao PostgreSQL"
-    );
 
     //? Alias opcional durante a transição para nao quebrar chamadas antigas
     m.def(
@@ -212,6 +206,16 @@ PYBIND11_MODULE(cromos_core, m) {
         "Alias de compatibilidade para status()"
     );
 
-    m.def("status_db", &cromos::status_db, py::arg("db"));
+    m.def(
+        "status",
+        &status_cromos_py,
+        py::arg("db") = nullptr,
+        "Retorna o status do modulo cromos_core e da conexao PostgreSQL"
+    );
+
+
+    m.def("status_db", [](Database& db) {
+        return cromos::status_db(db);
+    });
 
 }

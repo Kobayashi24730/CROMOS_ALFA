@@ -3,18 +3,19 @@
 #include <cstdlib>
 #include <memory>
 #include <stdexcept>
+#include <string>
 
 //! ainda não e thread-safe com sicronização em std::mutex ou py::gil_scoped_release.
 
 
 namespace {
     std::string resolverConnStringAmbiente() {
-        localizarECarregarDotEnv();
-        const char* connUrl = std::getenv("DATABASE_URL");
-        if (connUrl == nullptr || *connUrl == '\0') {
+        cromos::env::localizarECarregarDotEnv();
+        const std::string connUrl = cromos::env::ler_env_seguro("DATABASE_URL");
+        if (connUrl.empty()) {
             throw std::runtime_error("DATABASE_URL não configurada no ambiente ou .env.");
         }
-        return std::string(connUrl);
+        return connUrl;
     }
 } // namespace
 
