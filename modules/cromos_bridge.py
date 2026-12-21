@@ -5,56 +5,50 @@ from typing import Any, Optional
 
 MSYS_UCRT64_BIN = r"C:\msys64\ucrt64\bin"
 
-def _carregar_dotenv(env_path: Path) -> None:
-    if not env_path.exists():
-        return 
-    for linha in env_path.read_text(encoding="utf-8").splitlines():
-        linha = linha.strip()
-        if not linha or linha.startswith("#") or "=" not in linha:
-            continue
-        chave, valor = linha.split("=", 1)
-        chave = chave.strip()
-        valor = valor.strip().strip('"').strip("'")
-        os.environ.setdefault(chave, valor)
 
 def carregar_modulo_cromos(raiz_projeto: Optional[Path] = None):
     if raiz_projeto is None:
         raiz_projeto = Path(__file__).resolve().parent.parent
 
-    if os.path.isdir(MSYS_UCRT64_BIN):
-        os.add_dll_directory(MSYS_UCRT64_BIN)
+    if sys.platform == "win32" and hasattr(os, "add_dll_directory"):
+        ucrt_bin = Path(MSYS_UCRT64_BIN)
+        if ucrt_bin.is_dir():
+            os.add_dll_directory(str(ucrt_bin))
 
     build_dir = raiz_projeto / "build_py"
     build_str = str(build_dir)
     if build_dir.is_dir() and build_str not in sys.path:
         sys.path.insert(0, build_str)
 
-    _carregar_dotenv(raiz_projeto / ".env")
-
     import cromos_core as cc
 
-    if hasattr(cc, "verificar_ambiente_db"):
-        ok = cc.verificar_ambiente_db()
-    elif hasattr(cc, "iniciar_core"):
-        ok = cc.iniciar_core()
-    else:
-        ok = bool(os.environ.get("DATABASE_URL"))
-    if not ok:
-        raise RuntimeError("Ambiente do banco invalido: verifique DATABASE_URL no .env")
+    if hasattr(cc, "verificar_ambiente_db") and not cc.verificar_ambiente_db():
+        raise RuntimeError(
+            "Ambiente do banco invalido: verifique DATABASE_URL no .env"
+        )
 
     return cc
 
+
 class CromosRuntime:
-
-    def __init__(self, conn_str: Optional[str] = None, raiz_projeto: Optional[Path] = None):
+    def __init__(
+        self,
+        conn_str: Optional[str] = None,
+        raiz_projeto: Optional[Path] = None,
+    ):
         self.cc = carregar_modulo_cromos(raiz_projeto)
-        url = conn_str or os.environ.get("DATABASE_URL")
-        if not url:
-            raise RuntimeError("DATABASE_URL nao encontrada no ambiente")
 
-        self.db = self.cc.Database(url)
+        # Usa o construtor sem argumentos para o C++ resolver DATABASE_URL via env_loader.hpp,
+        # mantendo conn_str apenas como override explícito quando fornecido.
+        if conn_str:
+            self.db = self.cc.Database(conn_str)
+        else:
+            self.db = self.cc.Database()
+
         if not self.db.is_connected():
-            raise RuntimeError("Falha ao conectar no PostgreSQL via cromos_core.Database")
+            raise RuntimeError(
+                "Falha ao conectar no PostgreSQL via cromos_core.Database"
+            )
 
         self.cc.criar_tabelas(self.db)
 
@@ -65,9 +59,7 @@ class CromosRuntime:
         self.eventos = self.cc.EventoRepository(self.db)
 
     def iniciar_sessao(self, titulo: str = "Nova sessao") -> str:
-        sessao_id = self.sessoes.criar_sessao(titulo)
-        self.sessoes.tocar_sessao(sessao_id)
-        return sessao_id
+        return self.sessoes.criar_sessao(titulo)
 
     def processar_entrada(
         self,
@@ -101,17 +93,25 @@ class CromosRuntime:
         sucesso: bool = True,
     ) -> int:
         self.mensagens.salvar(sessao_id, "assistant", resposta_ia, "texto")
-        evento_id = self.eventos.registrar(
+        return self.eventos.registrar(
             entrada_usuario,
             resposta_ia,
             acao_disparada,
             sucesso,
         )
-        return evento_id
 
     def status_db(self) -> dict[str, Any]:
         try:
-            dados = self.cc.status(self.db)
-            return dict(dados) if isinstance(dados, dict) else {"status": str(dados)}
+            if hasattr(self.cc, "status_db"):
+                raw = self.cc.status_db(self.db)
+            else:
+                raw = self.cc.status(self.db)
+
+            if isinstance(raw, dict):
+                return dict(raw)
+
+            texto = str(raw)
+            conectado = texto.startswith("online")
+            return {"conectado": conectado, "status": texto}
         except Exception as e:
             return {"conectado": False, "status": "erro", "erro": str(e)}

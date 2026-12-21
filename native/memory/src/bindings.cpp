@@ -198,18 +198,30 @@ PYBIND11_MODULE(cromos_core, m) {
         );
 
 
+    auto status_compat = [](py::object db) -> std::string {
+        if (db.is_none()) {
+            try {
+                Database conn;
+                return cromos::status_db(conn);
+            } catch (const std::exception& e) {
+                return std::string("offline (") + e.what() + ")";
+            }
+        }
+        return cromos::status_db(db.cast<Database&>());
+    };
+
     //? Alias opcional durante a transição para nao quebrar chamadas antigas
     m.def(
         "status_core",
-        &status_cromos_py,
-        py::arg("db") = nullptr,
+        status_compat,
+        py::arg("db") = py::none(),
         "Alias de compatibilidade para status()"
     );
 
     m.def(
         "status",
-        &status_cromos_py,
-        py::arg("db") = nullptr,
+        status_compat,
+        py::arg("db") = py::none(),
         "Retorna o status do modulo cromos_core e da conexao PostgreSQL"
     );
 
