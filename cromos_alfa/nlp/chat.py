@@ -440,13 +440,37 @@ def _executar_acao_tipada(tipo_acao: str, alvo: str, texto_ia: str, entrada_usua
                 console.print("[yellow]Cancelado.[/yellow]")
                 return
         console.print(f"[bold #4cc2ff]⚙️ Comando:[/bold #4cc2ff] {alvo_limpo}")
-        subprocess.Popen(shlex.split(alvo_limpo, posix=False), shell=False)
-        return
 
-    if alvo_limpo.startswith(("http://", "https://")):
-        webbrowser.open(alvo_limpo)
-    else:
-        subprocess.Popen(alvo_limpo, shell=True)
+        alvo_sem_start = re.sub(r"^start\s+(?:/[a-z]+\s+)*", "", alvo_limpo, flags=re.IGNORECASE).strip()
+
+        #? URIs de configuração do Windows (ex.: ms-settings:display) não passam por Popen direto
+        if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", alvo_sem_start):
+            try:
+                os.startfile(alvo_sem_start)
+                return
+            except OSError as e:
+                console.print(f"[yellow]⚠️ Falha no startfile ('{alvo_sem_start}'), tentando shell: {e}[/yellow]")
+
+        try:
+            args = shlex.split(alvo_sem_statt, posix=False)
+            if not args:
+                return 
+
+            #? Arquivos .msc / .cpl / .lnk abrem melhor via startfile ou cmd
+            if args[0].lower().endswith((".msc", ".cpl", ".lnk")):
+                os.startfile(args[0])
+                return
+            
+            subprocess.Popen(args, shell=False)
+            return
+        except OSError as e:
+            console.print(f"[yellow]⚠️ Popen falhou, tentando fallback shell: {e}[/yellow]")
+
+        try:
+            subprocess.Popen(alvo_limpo, shell=True)
+        except OSError as e:
+            console.print(f"[red]❌ Falha ao executar comando '{alvo_limpo}': {e}[/red]")
+        return
 
 
 def chat_process(texto_usuario: str) -> str:
