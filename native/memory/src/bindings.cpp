@@ -56,7 +56,8 @@ PYBIND11_MODULE(cromos_core, m) {
         .def_readwrite("tipo_acao", &AcaoDefinicao::tipo_acao)
         .def_readwrite("alvo", &AcaoDefinicao::alvo)
         .def_readwrite("requer_confirmacao", &AcaoDefinicao::requer_confirmacao)
-        .def_readwrite("permitido_user", &AcaoDefinicao::permitido_user);
+        .def_readwrite("permitido_user", &AcaoDefinicao::permitido_user)
+        .def_readwrite("palavras_chave", &AcaoDefinicao::palavras_chave);    
 
     py::class_<AcaoMatch>(m, "AcaoMatch")
         .def(py::init<>())

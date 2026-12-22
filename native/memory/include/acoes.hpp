@@ -8,6 +8,7 @@
 struct AcaoDefinicao {
     long long id;
     std::string gatilho;
+    std::string palavras_chave;
     std::string tipo_acao; //? ex: exec_app, abrir_url, comando_sistema.
     std::string alvo;
     bool requer_confirmacao;

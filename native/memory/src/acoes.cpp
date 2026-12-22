@@ -26,7 +26,8 @@ void AcoesEngine::cadastrarAcao(
 std::vector<AcaoDefinicao> AcoesEngine::listarAtivas() {
     pqxx::work txn(db.getConnection());
     auto res = txn.exec(
-        "SELECT id, gatilho, palavras_chave, tipo_acao, alvo, requer_confirmacao, permitido_user "
+        "SELECT id, gatilho, COALESCE(array_to_string(palavras_chave, ','), ''), "
+        "tipo_acao, alvo, requer_confirmacao, permitido_user "
         "FROM acoes "
         "WHERE ativo = TRUE "
         "ORDER BY id ASC"
@@ -38,6 +39,7 @@ std::vector<AcaoDefinicao> AcoesEngine::listarAtivas() {
         acoes.push_back(AcaoDefinicao{
             row[0].as<long long>(),
             row[1].as<std::string>(),
+            row[2].as<std::string>(),
             row[3].as<std::string>(),
             row[4].as<std::string>(),
             row[5].as<bool>(),
@@ -144,7 +146,8 @@ std::optional<AcaoMatch> AcoesEngine::resolverAcao(
     for (const auto& acao : acoes) {
         const double s1 = calcularSimilaridade(entrada_usuario, acao.gatilho);
         const double s2 = calcularSimilaridade(entrada_expandida, acao.gatilho);
-        double melhor_score_acao = std::max(s1, s2);
+        const double s3 = acao.palavras_chave.empty() ? 0.0 : calcularSimilaridade(entrada_expandida, acao.palavras_chave);
+        double melhor_score_acao = std::max({s1, s2, s3});
 
         if (melhor_score_acao >= limiar_minimo) {
             const bool permitida = (role_usuario == "admin") || acao.permitido_user;
