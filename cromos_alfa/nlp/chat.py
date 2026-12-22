@@ -426,7 +426,7 @@ def _resolver_url_busca(alvo: str, termo: str, gatilho: str = "") -> str:
     return alvo_limpo
 
 
-def _executar_acao_tipada(tipo_acao: str, alvo: str, texto_ia: str, entrada_usuario: str, gatilho: str = "") -> None:
+def _executar_acao_tipada(tipo_acao: str, alvo: str, texto_ia: str, entrada_usuario: str, gatilho: str = "", ja_confirmado: bool = False) -> None:
     tipo = (tipo_acao or "").strip().lower()
     alvo_limpo = (alvo or "").strip()
     if not alvo_limpo:
