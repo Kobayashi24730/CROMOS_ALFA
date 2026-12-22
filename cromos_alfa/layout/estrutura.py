@@ -3,8 +3,17 @@ from rich.columns import Columns
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
-import cromos_core
+import sys
+from pathlib import Path
 
+_raiz = Path(__file__).resolve().parents[2]
+_modules = _raiz / "modules"
+if _modules.is_dir() and str(_modules) not in sys.path:
+    sys.path.insert(0, str(_modules))
+
+from cromos_bridge import carregar_modulo_cromos  # noqa: E402
+
+cromos_core = carregar_modulo_cromos(_raiz)
 console = Console()
 
 def _obter_status_nucleo(runtime: Optional[Any]) -> None:

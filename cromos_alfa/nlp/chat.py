@@ -138,7 +138,7 @@ def obter_runtime(forcar_tentativa: bool = False) -> Optional[CromosRuntime]:
         return None
 
 
-def _obter_sessao_id() -> Optional[str]:
+def _obter_sessao_id(rt: Optional[Any] = None) -> str:
     runtime = rt if rt is not None else obter_runtime()
     return _sessao_atual if runtime is not None else None
 
@@ -172,6 +172,65 @@ def _salvar_historico(historico_atual: list[dict[str, str]]) -> None:
     except OSError:
         pass
 
+def _normalizar_mensagens_db(rows: Any, limite:int = 20) -> list[dict[str, str]]:
+    if not rows:
+        return []
+
+    normalizadas: list[dict[str, str]] = []
+    for item in rows:
+        if isinstance(item, dict):
+            role = item.get("role") or item.get("papel") or "user"
+            content = item.get("content") or item.get("conteudo") or item.get("texto") or ""
+        else:
+            role = getattr(item, "role", None) or getattr(item, "papel", "user")
+            content = (
+                getattr(item, "content", None)
+                or getattr(item, "conteudo", None)
+                or getattr(item, "texto", "")
+            )
+
+        if content:
+            normalizadas.append({"role": str(role), "content": str(content)})
+    return normalizadas[-limite:] if limite > 0 else normalizadas
+
+def _carregar_historico_json_fallback(caminho_json: Path , limite: int = 20) -> list[dict[str, str]]:
+    if not caminho_json.exists():
+        return []
+
+    try:
+        dados = json.loads(caminho_json.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+
+    if isinstance(dados, dict):
+        dados = dados.get("mensagens", [])
+    if not isinstance(dados, list):
+        return []
+    
+    return _normalizar_mensagens_db(dados, limite=limite)
+
+
+def obter_historico_ollama(
+    sessao_id: str,
+    runtime: Optional[Any] = None,
+    caminho_json_fallback: Optional[Path] = None,
+    limite: int = 20,
+) -> list[dict[str, str]]:
+    rt = runtime if runtime is not None else obter_runtime()
+
+    if rt is not None and getattr(rt, "mensagens", None) is not None and sessao_id:
+        try:
+            rows = rt.mensagens.listar(sessao_id)
+            historico_db = _normalizar_mensagens_db(rows, limite=limite)
+            if historico_db:
+                return historico_db
+        except Exception:
+            pass
+
+    if caminho_json_fallback is not None:
+        return _carregar_historico_json_fallback(caminho_json_fallback, limite=limite)
+
+    return []
 
 def _buscar_memorias_json_fallback() -> list[str]:
     if not CAMINHO_MEMORIA_JSON.exists():
@@ -236,6 +295,9 @@ def _montar_mensagens(
     memorias: list[str],
     acoes_mapa: dict[str, Any],
     match_acao: Any,
+    rt: Optional[CromosRuntime] = None,
+    sessao_id: Optional[str] = None,
+    ja_salvou_user_no_db: bool = False,
 ) -> list[dict[str, str]]:
     mensagens: list[dict[str, str]] = []
     try:
@@ -269,8 +331,23 @@ def _montar_mensagens(
             "content": " ".join(partes_acoes) + dica_match + " Se for executar uma ação válida, inclua [AÇÃO: NOME_EXATO].",
         })
 
-    mensagens.extend(historico[-LIMITE_HISTORICO:])
-    mensagens.append({"role": "user", "content": texto_usuario})
+    hist_db = obter_historico_ollama(
+        sessao_id=sessao_id or "",
+        runtime=rt,
+        caminho_json_fallback=CAMINHO_HISTORICO_JSON,
+        limite=LIMITE_HISTORICO,
+    )
+    if hist_db:
+        mensagens.extend(hist_db)
+        ultima = mensagens[-1]
+        ja_tem_turno_atual = (
+            ja_salvou_user_no_db and ultima["role"] == "user" and ultima["content"] == texto_usuario
+        )
+        if not ja_tem_turno_atual:
+            mensagens.append({ "role": "user", "content": texto_usuario })
+    else:        
+        mensagens.extend(historico[-LIMITE_HISTORICO:])
+        mensagens.append({"role": "user", "content": texto_usuario})
     return mensagens
 
 
@@ -385,10 +462,12 @@ def chat_process(texto_usuario: str) -> str:
     memorias: list[str] = []
     match_acao = None
     acoes_mapa = _mapa_acoes_db(rt)
+    ja_salvou_user_no_db = False
 
     if rt is not None and sessao_id:
         try:
             ctx = rt.processar_entrada(sessao_id=sessao_id, entrada_usuario=texto_limpo)
+            ja_salvou_user_no_db = True
             memorias = [
                 m.conteudo.strip()
                 for m in ctx.get("memorias", [])
@@ -404,20 +483,29 @@ def chat_process(texto_usuario: str) -> str:
         memorias = _buscar_memorias_ativas(None)
 
     _ultimo_match_acao = match_acao
-    mensagens_envio = _montar_mensagens(texto_limpo, memorias, acoes_mapa, match_acao)
+    mensagens_envio = _montar_mensagens(
+        texto_limpo,
+        memorias,
+        acoes_mapa,
+        match_acao,
+        rt=rt,
+        sessao_id=sessao_id,
+        ja_salvou_user_no_db=ja_salvou_user_no_db,
+    )
 
     try:
         response = ollama.chat(model=MODELO_OLLAMA, messages=mensagens_envio)
         resposta_ia = response["message"]["content"].strip()
         historico.append({"role": "user", "content": texto_limpo})
         historico.append({"role": "assistant", "content": resposta_ia})
-        _salvar_historico(historico)
 
         acao_disparada = (
             match_acao.acao.gatilho
             if match_acao is not None and getattr(match_acao, "permitida_para_role", False)
             else "Nenhuma"
         )
+
+        salvou_no_banco = False
         if rt is not None and sessao_id:
             try:
                 _ultimo_evento_id = rt.finalizar_resposta(
@@ -427,10 +515,15 @@ def chat_process(texto_usuario: str) -> str:
                     acao_disparada=acao_disparada,
                     sucesso=True,
                 )
+                salvou_no_banco = True
             except Exception as e:
                 console.print(f"[yellow]⚠️ Falha ao finalizar resposta no banco: {e}[/yellow]")
 
+        if not salvou_no_banco:
+            _salvar_historico(historico)
+
         return resposta_ia
+    
     except Exception as e:
         msg_erro = f"Erro ao connectar {e}"
         if rt is not None and sessao_id:
