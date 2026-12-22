@@ -351,6 +351,22 @@ def _montar_mensagens(
     return mensagens
 
 
+def _alvo_eh_url_de_busca(alvo: str) -> bool:
+    alvo_limpo = (alvo or "").strip()
+    if not alvo_limpo:
+        return False
+    if any(tok in alvo_limpo for tok in ("{query}", "{termo}", "{q}", "{search}", "%s")):
+        return True
+    parsed = urllib.parse.urlparse(alvo_limpo)
+    qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+    return any(k in qs for k in("q", "query", "search_query", "s"))
+
+def _deve_resolver_busca(gatilho:str, alvo: str) -> bool:
+    gatilho_norm = (gatilho or "").strip().upper()
+    if gatilho_norm.startswith("PESQUISAR"):
+        return True
+    return _alvo_eh_url_de_busca(alvo)
+
 def _extrair_termo_busca(texto_ia: str, entrada_usuario: str) -> str:
     m_arg = re.search(r"\[A[CÇ][AÃ]O:\s*[^\]|:]+\s*[|:]\s*(.+?)\]", texto_ia, re.IGNORECASE)
     if m_arg and m_arg.group(1).strip():
@@ -361,18 +377,22 @@ def _extrair_termo_busca(texto_ia: str, entrada_usuario: str) -> str:
         return ""
 
     padroes = [
-        r"(?:pesquisar|buscar|procurar|google|youtube)\s+(?:por\s+|no\s+google\s+|no\s+youtube\s+)?(.+)$",
-        r"(?:abre|abrir|toca|tocar)\s+(.+?)\s+(?:no\s+youtube|no\s+google)$",
+        r"(?:pesquisar|buscar|procurar)\s+(?:por\s+|no\s+google\s+|no\s+youtube\s+)?(.+)$",
+        r"(?:no\s+google|no\s+youtube)\s+(?:por\s+)?(.+)$",
     ]
     for padrao in padroes:
         m = re.search(padrao, texto, re.IGNORECASE)
         if m and m.group(1).strip():
             return m.group(1).strip(" .!?")
-    return texto
+    return ""
 
 
-def _resolver_url_busca(alvo: str, termo: str) -> str:
-    alvo_limpo = alvo.strip()
+def _resolver_url_busca(alvo: str, termo: str, gatilho: str = "") -> str:
+    alvo_limpo = (alvo or "").strip()
+    if not _deve_resolver_busca(gatilho, alvo_limpo):
+        return alvo_limpo
+
+
     termo_limpo = termo.strip()
     if not termo_limpo:
         return alvo_limpo
@@ -406,7 +426,7 @@ def _resolver_url_busca(alvo: str, termo: str) -> str:
     return alvo_limpo
 
 
-def _executar_acao_tipada(tipo_acao: str, alvo: str, texto_ia: str, entrada_usuario: str) -> None:
+def _executar_acao_tipada(tipo_acao: str, alvo: str, texto_ia: str, entrada_usuario: str, gatilho: str = "") -> None:
     tipo = (tipo_acao or "").strip().lower()
     alvo_limpo = (alvo or "").strip()
     if not alvo_limpo:
@@ -414,8 +434,10 @@ def _executar_acao_tipada(tipo_acao: str, alvo: str, texto_ia: str, entrada_usua
         return
 
     if tipo == "abrir_url":
-        termo = _extrair_termo_busca(texto_ia, entrada_usuario)
-        url = _resolver_url_busca(alvo_limpo, termo)
+        url = alvo_limpo
+        if _deve_resolver_busca(gatilho, alvo_limpo):
+            termo = _extrair_termo_busca(texto_ia, entrada_usuario)
+            url = _resolver_url_busca(alvo_limpo, termo, gatilho=gatilho)
         if not url.startswith(("http://", "https://")):
             url = f"https://{url}"
         console.print(f"[bold #4cc2ff]🌐 Abrindo URL:[/bold #4cc2ff] {url}")
@@ -452,7 +474,7 @@ def _executar_acao_tipada(tipo_acao: str, alvo: str, texto_ia: str, entrada_usua
                 console.print(f"[yellow]⚠️ Falha no startfile ('{alvo_sem_start}'), tentando shell: {e}[/yellow]")
 
         try:
-            args = shlex.split(alvo_sem_statt, posix=False)
+            args = shlex.split(alvo_sem_start, posix=False)
             if not args:
                 return 
 
@@ -564,10 +586,29 @@ def chat_process(texto_usuario: str) -> str:
         return msg_erro
 
 
+def _confirmar_execucao_acao(
+    nome: str,
+    alvo: str,
+    motivo: str
+) -> bool:
+    console.print(f"[yellow]⚠️ Confirmação necessária para '{nome}' ({motivo}): {alvo}[/yellow]")
+    try:
+        resp = input(f"Confirmar execução de '{nome}' [s/N]? ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        console.print("[yellow]Cancelado.[/yellow]")
+        return False
+
+    if resp not in ("s", "sim"):
+        console.print("[yellow]Cancelado.[/yellow]")
+        return False
+    return True
+
+
 def chat_process_sys_acao(texto: str, entrada_usuario: Optional[str] = None) -> None:
     match = re.search(r"\[A[CÇ][AÃ]O:\s*(.+?)\]", texto, re.IGNORECASE)
     nome: Optional[str] = match.group(1).strip().upper() if match else None
-
+    veio_sem_tag = nome is None
+    match_sem_tag: Any = None
     rt = obter_runtime()
     entrada = (entrada_usuario or _ultima_entrada_usuario).strip()
 
@@ -579,12 +620,14 @@ def chat_process_sys_acao(texto: str, entrada_usuario: Optional[str] = None) -> 
                 m_cpp = resolver(entrada)
                 if m_cpp is not None and getattr(m_cpp, "permitida_para_role", False) and getattr(m_cpp, "score", 0.0) >= 0.9:
                     nome = m_cpp.acao.gatilho.strip().upper()
+                    match_sem_tag = m_cpp
             except Exception:
                 pass
 
     if nome is None and _ultimo_match_acao is not None:
         if getattr(_ultimo_match_acao, "permitida_para_role", False) and getattr(_ultimo_match_acao, "score", 0.0) >= 0.9:
             nome = _ultimo_match_acao.acao.gatilho.strip().upper()
+            match_sem_tag = _ultimo_match_acao
         else:
             return
     elif nome is None:
@@ -601,8 +644,22 @@ def chat_process_sys_acao(texto: str, entrada_usuario: Optional[str] = None) -> 
 
         tipo = getattr(acao_db, "tipo_acao", "")
         alvo = getattr(acao_db, "alvo", "") or getattr(acao_db, "comando", "")
-        console.print(f"[bold #4cc2ff]🗄️ Ação do banco:[/bold #4cc2ff] {nome} ({tipo}) -> {alvo}")
-        _executar_acao_tipada(tipo, alvo, texto, entrada)
+        requer_conf_db = bool(getattr(acao_db, "requer_confirmacao", False))
+
+        motivos: list[str] = []
+        if requer_conf_db:
+            motivos.append("requer_confirmacao no banco")
+        if veio_sem_tag:
+            score_sem_tag = getattr(match_sem_tag, "score", None)
+            if score_sem_tag is not None:
+                motivos.append(f"disparo sem tag, score={score_sem_tag:.2f}")
+            else:
+                motivos.append("disparo sem tag")
+        
+        if motivos and not _confirmar_execucao_acao(nome, alvo, ", ".join(motivos)):
+            console.print("-" * 30)
+            return
+        _executar_acao_tipada(tipo, alvo, texto, entrada, gatilho=nome, ja_confirmado=bool(motivos))
         return
 
     comando = acoes_disponiveis.get(nome)
@@ -610,7 +667,20 @@ def chat_process_sys_acao(texto: str, entrada_usuario: Optional[str] = None) -> 
         console.print(f"[yellow]⚠️ Ação '{nome}' reconhecida pela CROMOS mas não mapeada.[/yellow]")
         console.print("-" * 30)
         return
+    
+    motivos_legado: list[str] = []
+    if veio_sem_tag:
+        score_sem_tag = getattr(match_sem_tag, "score", None)
+        motivos_legado.append(
+            f"disparo sem tag, score={score_sem_tag:.2f}"
+            if score_sem_tag is not None
+            else "disparo sem tag"
+        )
+
+    if motivos_legado and not _confirmar_execucao_acao(nome, comando, ", ".join(motivos_legado)):
+        console.print("-" * 30)
+        return
 
     console.print(f"[bold #4cc2ff]🪟 Executando:[/bold #4cc2ff] {nome} -> {comando}")
     tipo_legado = "abrir_url" if comando.startswith(("http://", "https://")) else "comando_sistema"
-    _executar_acao_tipada(tipo_legado, comando, texto, entrada)
+    _executar_acao_tipada(tipo_legado, comando, texto, entrada, gatilho=nome, ja_confirmado=bool(motivos_legado))
