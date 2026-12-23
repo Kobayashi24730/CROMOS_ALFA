@@ -69,3 +69,4 @@ def render_layout_cromos(runtime: Optional[Any]) -> None:
     console.print(topo)
     console.print()
     console.print(tabela)
+
