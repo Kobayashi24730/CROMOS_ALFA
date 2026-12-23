@@ -35,19 +35,29 @@ elseif(PQXX_FOUND)
     target_link_libraries(cromos_core PUBLIC ${PQXX_LIBRARIES})
 else()
     find_library(PQXX_LIB NAMES pqxx libpqxx HINTS "${CMAKE_PREFIX_PATH}/lib" "C:/msys64/ucrt64/lib" REQUIRED)
+    find_library(PQ_LIB   NAMES pq libpq     HINTS "${CMAKE_PREFIX_PATH}/lib" "C:/msys64/ucrt64/lib")
     target_link_libraries(cromos_core PUBLIC "${PQXX_LIB}")
+    if(PQ_LIB)
+        target_link_libraries(cromos_core PUBLIC "${PQ_LIB}")
+    endif()
 endif()
 
 option(BUILD_PYTHON_MODULE "Compila o modulo Python pybind11" OFF)
+option(BUILD_CLI "Compila o executavel nativo src/main.cpp" OFF)
+
+if(BUILD_CLI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp")
+    add_executable(cromos_cli src/main.cpp)
+    target_link_libraries(cromos_cli PRIVATE cromos_core)
+endif()
 
 if(BUILD_PYTHON_MODULE)
     find_package(Python3 COMPONENTS Interpreter Development.Module REQUIRED)
     find_package(pybind11 CONFIG REQUIRED)
-    
+
     pybind11_add_module(cromos_core_py MODULE
-    src/bindings.cpp
+        src/bindings.cpp
     )
-    
+
     target_link_libraries(cromos_core_py PRIVATE cromos_core)
     set_target_properties(cromos_core_py PROPERTIES OUTPUT_NAME "cromos_core")
 endif()

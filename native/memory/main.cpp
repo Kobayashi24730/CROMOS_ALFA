@@ -18,7 +18,7 @@ namespace {
 
 int main() {
     try {
-        localizarECarregarDotEnv();
+        cromos::env::localizarECarregarDotEnv();
         const char* connectionString = std::getenv("DATABASE_URL");
         if (!connectionString || *connectionString == '\0') {
             throw std::runtime_error("Variavel DATABASE_URL nao configurada.");
