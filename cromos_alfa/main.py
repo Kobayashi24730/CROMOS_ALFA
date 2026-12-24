@@ -1,8 +1,15 @@
 import time
 from rich.console import Console
-from cromos_alfa.speech.stt import gravar_audio, transcrever_audio
-from cromos_alfa.nlp.chat import chat_process, chat_process_sys_acao, obter_runtime
+from cromos_alfa.acoes import chat_process_sys_acao
 from cromos_alfa.layout.estrutura import render_layout_cromos
+from cromos_alfa.nlp.chat import chat_process
+from cromos_alfa.nlp.runtime import obter_runtime
+
+try:
+    from cromos_alfa.voz import gravar_audio, transcrever_audio
+except ImportError:
+    gravar_audio = None
+    transcrever_audio = None
 
 console = Console()
 
@@ -37,12 +44,15 @@ def processar_turno_ia(texto_usuario: str) -> bool:
 
 
 def fluxo_voz() -> bool:
+    if gravar_audio is None or transcrever_audio is None:
+        console.print("[yellow]⚠️ Módulo de voz não disponível neste ambiente.[/yellow]")
+        return True
     gravar_audio()
     texto_audio = transcrever_audio()
     return processar_turno_ia(texto_audio)
 
 
-def main():
+def main() -> None:
     render_layout_cromos(obter_runtime())
 
     while True:
@@ -54,11 +64,10 @@ def main():
 
         if not entrada:
             continue
-        elif entrada == "/cromos":
+        if entrada == "/cromos":
             render_layout_cromos(obter_runtime())
         elif entrada == "/voz":
-            continuar = fluxo_voz()
-            if not continuar:
+            if not fluxo_voz():
                 break
         elif entrada == "/limpar":
             console.clear()
@@ -66,8 +75,7 @@ def main():
             console.print("Encerrando...")
             break
         else:
-            continuar = processar_turno_ia(entrada)
-            if not continuar:
+            if not processar_turno_ia(entrada):
                 break
 
 

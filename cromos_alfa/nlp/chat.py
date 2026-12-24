@@ -1,14 +1,15 @@
 from cromos_alfa.nlp import estado
-from cromos_alfa.nlp.config import console
 from cromos_alfa.nlp.historico import carregar_historico_json, salvar_historico_json
 from cromos_alfa.nlp.llm import consultar_llm
 from cromos_alfa.nlp.memorias import buscar_memorias_ativas, buscar_memorias_json_fallback
 from cromos_alfa.nlp.mensagens import montar_mensagens
 from cromos_alfa.nlp.runtime import mapa_acoes_db, obter_runtime, obter_sessao_id
+from cromos_alfa.nlp.config import console
 
 if not estado.historico_sessao:
     estado.historico_sessao = carregar_historico_json()
 
+#? Alias para compatibilidade com quem importar `historico` de chat.py
 historico = estado.historico_sessao
 
 
