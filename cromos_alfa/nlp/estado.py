@@ -1,5 +1,7 @@
 from typing import Any, Optional
-from modules.cromos_bridge import CromosRuntime
+
+if TYPE_CHECKING:
+    from modules.cromos_bridge import CromosRuntime
 
 runtime_instancia: Optional[CromosRuntime] = None
 sessao_atual: Optional[str] = None

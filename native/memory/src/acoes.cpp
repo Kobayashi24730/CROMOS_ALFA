@@ -95,7 +95,7 @@ bool contemTermoDelimitado(const std::string& texto_norm, const std::string& ter
     while (pos != std::string::npos) {  
         const bool inicio_ok = (pos == 0) || (texto_norm[pos - 1] == ' ');
         const std::size_t fim = pos + texto_norm.size();
-        const bool fim_ok = (fim == texto_norm.size()) || (termo_norm[fim] == ' ');
+        const bool fim_ok = (fim == termo_norm.size()) || (texto_norm[fim] == ' ');
         if (inicio_ok && fim_ok) {
             return true;
         }
@@ -152,7 +152,7 @@ double AcoesEngine::calcularSimilaridade(const std::string& frase_a, const std::
     }
 
     const size_t uniao = tok_a.size() + tok_b.size() - intersecao;
-    const double score = (uniao == 0) ? 0.0 : static_cast<double>(intersecao) / static_cast<double>(uniao);
+    double score = (uniao == 0) ? 0.0 : static_cast<double>(intersecao) / static_cast<double>(uniao);
 
     if (b.size() >= 3 && contemTermoDelimitado(a, b)) {
         score = std::max(score, 0.75);

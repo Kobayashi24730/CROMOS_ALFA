@@ -6,8 +6,9 @@ from cromos_alfa.nlp.chat import chat_process
 from cromos_alfa.nlp.runtime import obter_runtime
 
 try:
-    from cromos_alfa.voz import gravar_audio, transcrever_audio
-except ImportError:
+    from cromos_alfa.speech.stt import gravar_audio, transcrever_audio
+except ImportError as e:
+    print(f"[bold #4cc2ff] Erro {e}...[/bold #4cc2ff]")
     gravar_audio = None
     transcrever_audio = None
 

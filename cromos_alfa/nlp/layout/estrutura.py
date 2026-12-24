@@ -9,7 +9,7 @@ console = Console()
 def _obter_status_nucleo(runtime: Optional[Any]) -> str:
     if runtime is None:
         try:
-            from cromos_alfa.nlp.chat import obter_runtime
+            from cromos_alfa.nlp.runtime import obter_runtime
             runtime = obter_runtime()
         except Exception:
             runtime = None

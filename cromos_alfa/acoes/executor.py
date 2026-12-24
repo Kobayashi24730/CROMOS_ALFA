@@ -88,3 +88,5 @@ def executar_acao_tipada(
             subprocess.Popen(alvo_limpo, shell=True)
         except OSError as e:
             console.print(f"[red]❌ Falha ao executar comando '{alvo_limpo}': {e}[/red]")
+        return 
+    console.print(f"[yellow]⚠️ Tipo de ação desconhecido: '{tipo_acao}'[/yellow]")
