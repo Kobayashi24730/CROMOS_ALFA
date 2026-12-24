@@ -31,6 +31,9 @@ _ultimo_evento_id: Optional[int] = None
 _ultima_entrada_usuario: str = ""
 _runtime_falhou_em: Optional[float] = None
 _tentativa_runtime_feita: bool = False
+_KW_TAMANHO_MINIMO = 3
+_SCORE_DICA_MINIMO = 0.55
+_SCORE_SEM_TAG_MINIMO = 0.90
 
 COOLDOWN_RUNTIME_SEG = float(os.getenv("COOLDOWN_RUNTIME_SEG", "60"))
 DATA_DIR = BASE_DIR / "data"
@@ -46,14 +49,22 @@ _STOPWORDS_PT = {
 }
 
 
+def _tokenizar_texto(texto: str) -> set[str]:
+    return {
+        t for t in re.findall(r"[a-z0-9_à-ú-]+", (texto or "").lower())
+        if len(t) >= _KW_TAMANHO_MINIMO and t not in _STOPWORDS_PT
+    }
+
 def _extrair_palavras_chave(acao: Any) -> list[str]:
     bruto = getattr(acao, "palavras_chave", None)
     if bruto is None:
         bruto = getattr(acao, "palavra_chave", None)
     if bruto is None:
         return []
+
+    itens: list[str] = []
     if isinstance(bruto, (list, tuple, set)):
-        return [str(p).strip().lower() for p in bruto if str(p).strip()]
+        itens = [str(p).strip().lower() for p in bruto if str(p).strip()]
     if isinstance(bruto, str):
         texto = bruto.strip()
         if not texto:
@@ -62,38 +73,60 @@ def _extrair_palavras_chave(acao: Any) -> list[str]:
             try:
                 parsed = json.loads(texto)
                 if isinstance(parsed, list):
-                    return [str(p).strip().lower() for p in parsed if str(p).strip()]
+                    itens = [str(p).strip().lower() for p in parsed if str(p).strip()]
             except json.JSONDecodeError:
-                pass
-        return [p.strip().lower() for p in re.split(r"[,;|]", texto) if p.strip()]
-    return []
+                itens = []
+        if not itens:
+            itens = [p.strip().lower() for p in re.split(r"[,;|]", texto) if p.strip()]
 
+    #? Remove termos curtos (1-2 letras) e duplicatas preservando ordem
+    filtradas: list[str] = []
+    vistas: set[str] = set()
+    for wk in itens:
+        kw_norm = re.sub(r"\s+", " ", kw).strip()
+        if len(kw_norm) < _KW_TAMANHO_MINIMO or wk_norm in _STOPWORDS_PT:
+            continue
+        if kw_norm not in vistas:
+            vistas.add(kw_norm)
+            filtradas.append(kw_norm)
+    return filtradas
+
+def _kw_bate_entrada(kw: str, texto_lower: str, tokens: set[str]) -> bool:
+    if " " in kw:
+        return bool(re.search(rf"(?<!\w){re.escape(kw)}(?!\w)", texto_lower))
+    return kw in tokens
 
 def _selecionar_acoes_para_prompt(
     texto_usuario: str,
     acoes_mapa: dict[str, Any],
     match_acao: Any,
 ) -> tuple[list[str], list[str]]:
-    texto_lower = texto_usuario.lower()
-    tokens = {t for t in re.findall(r"\w+", texto_lower) if t not in _STOPWORDS_PT}
+    texto_lower = (texto_usuario or "").lower()
+    tokens = _tokenizar_texto(texto_lower)
 
     gatilho_cpp = ""
+    score_cpp = 0.0
+    permitida_cpp = False
     if match_acao is not None:
         gatilho_cpp = getattr(getattr(match_acao, "acao", None), "gatilho", "").strip().upper()
+        score_cpp = float(getattr(match_acao, "score", 0.0) or 0.0)
+        permitida_cpp = bool(getattr(match_acao, "permitida_para_role", False))
 
     casadas: list[str] = []
-    if gatilho_cpp and gatilho_cpp in acoes_mapa:
+    if gatilho_cpp and gatilho_cpp in acoes_mapa and permitida_cpp and score_cpp >= _SCORE_DICA_MINIMO:
         casadas.append(gatilho_cpp)
 
-    for gatilho in acoes_mapa.keys():
+    for gatilho in acoes_mapa.items():
         if gatilho in casadas:
             continue
         acao = acoes_mapa[gatilho]
-        gatilho_lower = gatilho.lower()
+        gatilho_lower = gatilho.lower().replace("_", " ")
         keywords = _extrair_palavras_chave(acao)
 
-        bate_gatilho = gatilho_lower in texto_lower or gatilho_lower in tokens
-        bate_kw = any(kw in texto_lower or kw in tokens for kw in keywords)
+        bate_gatilho = len(gatilho_lower) >= _KW_TAMANHO_MINIMO and _kw_bate_entrada(
+            gatilho_lower, texto_lower, tokens
+        )
+        bate_kw = any(_kw_bate_entrada(kw, texto_lower, tokens) for kw in keywords)
         if bate_gatilho or bate_kw:
             casadas.append(gatilho)
 

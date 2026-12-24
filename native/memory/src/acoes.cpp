@@ -51,6 +51,8 @@ std::vector<AcaoDefinicao> AcoesEngine::listarAtivas() {
     return acoes;
 }
 
+
+//! Risco de falso positivo (Acentos/UTF-8), std::isalnum e tolower operam byte a byte no unsigned char não normalizando carracters UTF-8 acentudados.
 std::string AcoesEngine::normalizeTexto(const std::string& texto) {
     std::string out;
     out.reserve(texto.size());
@@ -82,7 +84,52 @@ std::set<std::string> tokenizar(const std::string& norm) {
     }
     return tokens;
 }
+
+//! bug residual tokens curtos ainda entram no Jaccard porque o tokenizar não filtra tok.size() >= 3.
+
+bool contemTermoDelimitado(const std::string& texto_norm, const std::string& termo_norm) {
+    if (texto_norm.empty() || termo_norm.empty() || termo_norm.size() < 3) {
+        return false;
+    }
+    std::size_t pos = texto_norm.find(termo_norm);
+    while (pos != std::string::npos) {  
+        const bool inicio_ok = (pos == 0) || (texto_norm[pos - 1] == ' ');
+        const std::size_t fim = pos + texto_norm.size();
+        const bool fim_ok = (fim == texto_norm.size()) || (termo_norm[fim] == ' ');
+        if (inicio_ok && fim_ok) {
+            return true;
+        }
+        pos = texto_norm.find(termo_norm, pos + 1);
+    }
+    return false;
+}
 } // namespace
+
+std::vector<std::string> AcoesEngine::splitPalavrasChave(const std::string& csv) {
+    std::vector<std::string> itens;
+    std::string atual;
+
+    for (const char ch : csv) {
+        if (ch == ',' || ch == ';' || ch == '|') {
+            const std::string norm = normalizeTexto(atual);
+            if (norm.size() >= 3) {
+                itens.push_back(norm);
+            }
+            atual.clear();
+        } else {
+            atual.push_back(ch);
+        }
+    }
+
+    const std::string norm_final = normalizeTexto(atual);
+    if (norm_final.size() >= 3) {
+        itens.push_back(norm_final);
+    }
+    
+    std::sort(itens.begin(), itens.end());
+    itens.erase(std::unique(itens.begin(), itens.end()), itens.end());
+    return itens;
+}
 
 double AcoesEngine::calcularSimilaridade(const std::string& frase_a, const std::string& frase_b) {
     const std::string a = normalizeTexto(frase_a);
@@ -91,14 +138,11 @@ double AcoesEngine::calcularSimilaridade(const std::string& frase_a, const std::
     if (a.empty() || b.empty()) return 0.0;
     if (a == b) return 1.0;
 
-    // Bonus quando uma frase contém o gatilho inteiro (ex: "por favor abrir youtube agora")
-    double substring_bonus = 0.0;
-    if (a.find(b) != std::string::npos || b.find(a) != std::string::npos) {
-        substring_bonus = 0.25;
-    }
-
     const auto tok_a = tokenizar(a);
     const auto tok_b = tokenizar(b);
+    if (tok_a.empty() || tok_b.empty()) {
+        return 0.0;
+    }
 
     size_t intersecao = 0;
     for (const auto& t : tok_a) {
@@ -108,9 +152,45 @@ double AcoesEngine::calcularSimilaridade(const std::string& frase_a, const std::
     }
 
     const size_t uniao = tok_a.size() + tok_b.size() - intersecao;
-    const double jaccard = (uniao == 0) ? 0.0 : static_cast<double>(intersecao) / static_cast<double>(uniao);
+    const double score = (uniao == 0) ? 0.0 : static_cast<double>(intersecao) / static_cast<double>(uniao);
 
-    return std::min(1.0, jaccard + substring_bonus);
+    if (b.size() >= 3 && contemTermoDelimitado(a, b)) {
+        score = std::max(score, 0.75);
+    } else if (a.size() >= 3 && contemTermoDelimitado(b, a)) {
+        score = std::max(score, 0.65);
+    }
+
+    return std::min(1.0, score);
+}
+
+double AcoesEngine::calcularSimilaridadePalavrasChave(
+    const std::string& entrada_expandida,
+    const std::string& palavras_chave_csv
+) {
+    const auto keywords = splitPalavrasChave(palavras_chave_csv);
+    if (keywords.empty()) {
+        return 0.0;
+    }
+
+    const std::string entrada_norm = normalizeTexto(entrada_expandida);
+    const auto tok_entrada = tokenizar(entrada_norm);
+    if (tok_entrada.empty()) {
+        return 0.0;
+    }
+
+    double melhor = 0.0;
+    for (const auto& kw : keywords) {
+        if (kw.size() < 3) continue;
+
+        if (contemTermoDelimitado(entrada_norm, kw)) {
+            const bool composta = (kw.find(' ') != std::string::npos);
+            melhor = std::max(melhor, composta ? 0.95 : 0.85);
+            continue;
+        }
+        melhor = std::max(melhor, calcularSimilaridade(entrada_norm, kw));
+    }
+
+    return melhor;
 }
 
 std::optional<AcaoMatch> AcoesEngine::resolverAcao(
@@ -146,7 +226,7 @@ std::optional<AcaoMatch> AcoesEngine::resolverAcao(
     for (const auto& acao : acoes) {
         const double s1 = calcularSimilaridade(entrada_usuario, acao.gatilho);
         const double s2 = calcularSimilaridade(entrada_expandida, acao.gatilho);
-        const double s3 = acao.palavras_chave.empty() ? 0.0 : calcularSimilaridade(entrada_expandida, acao.palavras_chave);
+        const double s3 = acao.palavras_chave.empty() ? 0.0 : calcularSimilaridadePalavrasChave(entrada_expandida, acao.palavras_chave);
         double melhor_score_acao = std::max({s1, s2, s3});
 
         if (melhor_score_acao >= limiar_minimo) {

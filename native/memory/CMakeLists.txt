@@ -43,9 +43,9 @@ else()
 endif()
 
 option(BUILD_PYTHON_MODULE "Compila o modulo Python pybind11" OFF)
-option(BUILD_CLI "Compila o executavel nativo src/main.cpp" OFF)
+option(BUILD_CLI "Compila o executavel nativo native/memory/main.cpp" OFF)
 
-if(BUILD_CLI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp")
+if(BUILD_CLI AND EXISTS "{CMAKE_CURRENT_SOURCE_DIR}/main.cpp")
     add_executable(cromos_cli src/main.cpp)
     target_link_libraries(cromos_cli PRIVATE cromos_core)
 endif()

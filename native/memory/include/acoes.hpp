@@ -26,6 +26,11 @@ class AcoesEngine {
         Database& db;
         static std::string normalizeTexto(const std::string& texto);
         static double calcularSimilaridade(const std::string& frase_a, const std::string& frase_b);
+        static std::vector<std::string> splitPalavrasChave(const std::string& csv);
+        static double calcularSimilaridadePalavrasChave(
+            const std::string& entrada_expandida,
+            const std::string& palavras_chave_csv
+        );
     public:
         explicit AcoesEngine(Database& database);
 
