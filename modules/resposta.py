@@ -156,7 +156,7 @@ def entregar_resposta(
             imprimir=True,
         )
     else:
-        texto_exibido = (texo or "").strip()
+        texto_exibido = (texto or "").strip()
 
     texto_audio = ""
     audio_gerado = None

@@ -48,6 +48,7 @@ class FerramentaRuntime:
             },
         }
 
+_PREFIXOS_FALHA_TEXTO = ("erro", "cancelado", "falha")
 
 @dataclass(frozen=True)
 class GatilhoRegra:
@@ -61,8 +62,16 @@ class GatilhoRegra:
 def normalizar_resultado(retorno: Any) -> ResultadoFerramenta:
     #? Garante o contrato {'ok': bool, 'texto': str} mesmo em handlers legados.
     if not isinstance(retorno, dict):
-        ok = bool(retorno)
-        texto = "" if retorno is None else str(retorno)
+        if retorno is None:
+            return {"ok": False, "texto": "Falha sem detalhe."}
+        
+        texto = str(retorno).strip()
+        if isinstance(retorno, str):
+            minuscula = texto.lower()
+            ok = bool(minuscula) and not minuscula.startswith(_PREFIXOS_FALHA_TEXTO)
+        else:
+            ok = bool(retorno)
+
         return {
             "ok": ok,
             "texto": texto or ("Executado com sucesso." if ok else "Falha sem detalhe."),
@@ -192,7 +201,7 @@ class RegistroFerramentas:
             )
 
             if linha.get("requer_confirmacao") is not None:
-                rt.requer_confirmacao = bool(linha["requer_confirmacao"])
+                rt.requer_confirmacao = rt.spec.requer_confirmacao_padrao or bool(linha["requer_confirmacao"])
 
             if linha.get("ativo") is not None:
                 rt.ativo = bool(linha["ativo"])
@@ -229,13 +238,27 @@ class RegistroFerramentas:
             if requer_confirmacao_override is None
             else requer_confirmacao_override
         )
-        args_limpos = dict(args or {})
-
-        if exige_conf and confirmar is not None:
-            if not confirmar(rt.nome, args_limpos, True):
-                return {"ok": False, "texto": f"Execução de '{rt.nome}' cancelada."}
 
         try:
+            if args is None:
+                args_limpos: dict[str, Any] = {}
+            elif isinstance(args, dict):
+                args_limpos = dict(args)
+            elif isinstance(args, str):
+                decodificado = json.loads(args)
+                if not isinstance(decodificado, dict):
+                    return {
+                        "ok": False,
+                        "texto": f"Argumentos inválidos para '{rt.nome}': esperado objeto JSON.",
+                    }
+                args_limpos = decodificado
+            else:
+                args_limpos = dict(*args)
+
+            if exige_conf:
+                if confirmar is None or not confirmar(rt.nome, args_limpos, True):
+                    return {"ok": False, "texto": f"'{rt.nome}' cancelada: confirmação necessária."}
+
             bruto = rt.handler(args_limpos, entrada_usuario)
         except Exception as exc:
             return {"ok": False, "texto": f"Erro em '{rt.nome}': {exc}"}
@@ -255,11 +278,7 @@ class RegistroFerramentas:
 
         rt, regra = resolvido
         args_mesclados = {**regra.argumentos_padrao, **(args or {})}
-        exige_conf = (
-            rt.requer_confirmacao
-            if regra.requer_confirmacao is None
-            else regra.requer_confirmacao
-        )
+        exige_conf = rt.requer_confirmacao or bool(regra.requer_confirmacao)
 
         return self.executar(
             nome=rt.nome,
