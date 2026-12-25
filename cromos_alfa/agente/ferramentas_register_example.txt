@@ -1,0 +1,60 @@
+CREATE TABLE IF NOT EXISTS public.ferramentas_agente (
+    nome               text        PRIMARY KEY,
+    descricao          text        NOT NULL,
+    parametros_json    jsonb       NOT NULL DEFAULT '{"type":"object","properties":{}}'::jsonb,
+    requer_confirmacao boolean     NOT NULL DEFAULT false,
+    ativo              boolean     NOT NULL DEFAULT true,
+    atualizado_em      timestamptz NOT NULL DEFAULT now()
+);
+
+-- Exemplo para futuras ferramentas (web, notas, visão, automação)
+INSERT INTO public.ferramentas_agente (
+    nome,
+    descricao,
+    parametros_json,
+    requer_confirmacao,
+    ativo
+)
+VALUES
+    (
+        'pesquisar_web',
+        'Busca informações atuais ou históricas na web e retorna trechos resumidos.',
+        '{"type":"object","properties":{"query":{"type":"string"},"limite":{"type":"integer","default":5}},"required":["query"]}'::jsonb,
+        false,
+        true
+    ),
+    (
+        'ler_nota',
+        'Lê uma nota pessoal em Markdown dentro de data/notas/.',
+        '{"type":"object","properties":{"titulo":{"type":"string"}},"required":["titulo"]}'::jsonb,
+        false,
+        true
+    ),
+    (
+        'salvar_nota',
+        'Cria ou atualiza uma nota pessoal em Markdown dentro de data/notas/.',
+        '{"type":"object","properties":{"titulo":{"type":"string"},"conteudo":{"type":"string"}},"required":["titulo","conteudo"]}'::jsonb,
+        false,
+        true
+    ),
+    (
+        'tirar_print',
+        'Captura a tela atual para análise visual com o modelo de visão.',
+        '{"type":"object","properties":{"monitor":{"type":"integer","default":1}}}'::jsonb,
+        false,
+        true
+    ),
+    (
+        'clicar_tela',
+        'Clica em coordenadas (x, y) na tela após confirmação explícita.',
+        '{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"}},"required":["x","y"]}'::jsonb,
+        true,
+        true
+    )
+ON CONFLICT (nome) DO UPDATE
+SET
+    descricao          = EXCLUDED.descricao,
+    parametros_json    = EXCLUDED.parametros_json,
+    requer_confirmacao = EXCLUDED.requer_confirmacao,
+    ativo              = EXCLUDED.ativo,
+    atualizado_em      = now();
