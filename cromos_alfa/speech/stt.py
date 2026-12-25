@@ -3,6 +3,7 @@ import os
 import wave
 import pyaudio
 import whisper
+from rich.console import Console
 from cromos_alfa.config.settings import (
     AUDIO_FILE,
     CHANNELS,
@@ -12,18 +13,39 @@ from cromos_alfa.config.settings import (
     SILENCE_LIMIT,
     THRESHOLD,
 )
+from typing import Any, Optional
+from cromos_alfa.agente.laco import rodar_laco_agente
+from modules.resposta import apresentar_chat, entregar_resposta
 
 MAX_WAIT_FOR_SPEECH = 10.0
 _AUDIO_FORMATS = {
     "int16": pyaudio.paInt16,
 }
+_WHISPER_MODELS: dict[str, object] = {}
+_CONSOLE = Console(highlight=False)
 
-def gravar_audio():
+def _get_whisper(modelo: str = "base"):
+    nome = (modelo or "base").strip()
+    if nome not in _WHISPER_MODELS:
+        _WHISPER_MODELS[nome] = whisper.load_model(nome)
+    return _WHISPER_MODELS[nome]
+
+def _status_voz(
+    mensagem: str,
+    *,
+    estilo: str = "cyan",
+    console: Optional[Console] = None,
+) -> None:
+    alvo = console or _CONSOLE
+    alvo.print(f"[{estilo}]{mensagem}[/{estilo}]")
+
+def gravar_audio(arquivo_saida: str = AUDIO_FILE, console: Optional[Console] = None,) -> bool:
+    alvo = console or _CONSOLE
     p = pyaudio.PyAudio()
     pa_format = _AUDIO_FORMATS.get(FORMAT, pyaudio.paInt16)
     sample_width = p.get_sample_size(pa_format)
     stream = p.open(format=pa_format, channels=CHANNELS, rate=RATE, input=True, frames_per_buffer=CHUNK)
-    print(f"🎙️ CROMOS está ouvindo... (Pode falar!)")
+    _status_voz("🎙️ CROMOS está ouvindo... (Pode falar!)", estilo="bold cyan", console=alvo)
     frames = []
     num_silence_chunks = int(RATE / CHUNK * SILENCE_LIMIT)
     max_wait_chunks = int(RATE / CHUNK * MAX_WAIT_FOR_SPEECH)
@@ -40,7 +62,7 @@ def gravar_audio():
             volume = max((abs(x) for x in as_ints), default=0)
             if volume > THRESHOLD:
                 if not ouvindo_voz:
-                    print("🎙️ CROMOS está ouvindo...")
+                    _status_voz("🎙️ Voz detectada, capturando...", estilo="green", console=alvo)
                     ouvindo_voz = True
                 teve_fala = True
                 wait_counter = 0
@@ -54,7 +76,7 @@ def gravar_audio():
             if ouvindo_voz and silence_counter >= num_silence_chunks:
                 break
             if not teve_fala and wait_counter >= max_wait_chunks:
-                print("⏱️ Nenhum áudio detectado no tempo limite.")
+                _status_voz("⏱️ Nenhum áudio detectado no tempo limite.", estilo="yellow", console=alvo)
                 break
     finally:
         stream.stop_stream()
@@ -62,22 +84,67 @@ def gravar_audio():
         p.terminate()
 
     if not teve_fala or not frames:
-        return
-    print("🛑 CROMOS processando sua fala...")
-    with wave.open(AUDIO_FILE, "wb") as wf:   
+        return False
+    _status_voz("🛑 CROMOS processando sua fala...", estilo="dim cyan", console=alvo)
+    with wave.open(arquivo_saida, "wb") as wf:   
         wf.setnchannels(CHANNELS)
         wf.setsampwidth(sample_width)
         wf.setframerate(RATE)
         wf.writeframes(b"".join(frames))
+    return True
 
-def transcrever_audio():
-    if not os.path.exists(AUDIO_FILE):
+def transcrever_audio(
+    arquivo_entrada: str = AUDIO_FILE,
+    modelo: str = "base",
+    idioma: str = "pt",
+) -> str:
+    if not os.path.exists(arquivo_entrada):
         return ""
 
     try:
-        model = whisper.load_model("base")
-        result = model.transcribe(AUDIO_FILE, language="pt")
-        return result['text'].strip()
+        model = _get_whisper(modelo)
+        result = model.transcribe(arquivo_entrada, language=idioma)
+        return str(result.get('text', "")).strip()
     finally:
-        if os.path.exists(AUDIO_FILE):
-            os.remove(AUDIO_FILE)
+        if os.path.exists(arquivo_entrada):
+            os.remove(arquivo_entrada)
+
+def turno_voz(
+    *,
+    registro,
+    gerar_texto,
+    registrar_evento,
+    sessao_id: Optional[str] = None,
+    sintetizador_audio=None,
+    responder_em_audio: bool = True,
+    modelo_whisper: str = "base",
+    idioma: str = "pt",
+    arquivo_audio: str = AUDIO_FILE,
+    console: Optional[Console] = None,
+) -> Optional[str]:
+    alvo = console or _CONSOLE
+    if not gravar_audio(arquivo_audio):
+        return None
+    
+    texto_usuario = transcrever_audio(arquivo_entrada=arquivo_audio, modelo=modelo_whisper, idioma=idioma)
+    if not texto_usuario:
+        return None
+
+    apresentar_chat(texto_usuario, titulo="Você", usar_painel=False, console=alvo)
+    resultado = rodar_laco_agente(
+        entrada_usuario=texto_usuario,
+        registro=registro,
+        gerar_texto=gerar_texto,
+        registrar_evento=registrar_evento,
+        sessao_id=sessao_id,
+    )
+
+    modo = "ambos" if (responder_em_audio and sintetizador_audio is not None) else "texto"
+    entregar_resposta(
+        resultado.resposta,
+        modo=modo,
+        sintetizador_audio=sintetizador_audio,
+        ok=not resultado.abortado_por_erro,
+        console=alvo,
+    )
+    return texto_usuario
