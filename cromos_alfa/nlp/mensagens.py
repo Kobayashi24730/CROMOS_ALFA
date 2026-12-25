@@ -15,6 +15,31 @@ from cromos_alfa.nlp.config import (
 from cromos_alfa.nlp.historico import obter_historico_ollama
 from cromos_alfa.nlp.prompt import system_prompt
 
+_PREFIXO_CORTESIA = r"^(?:por\s+favor|pfv|ei|mano|cromos)[,\s]+"
+_VERBOS_COMANDO = (
+    r"(?:abrir|abre|iniciar|inicia|executar|executa|rodar|roda|"
+    r"pesquisar|pesquisa|buscar|busca|procurar|procura|"
+    r"fechar|fecha|tocar|toca|mostrar|mostra|ligar|liga|desligar|desliga)"
+)
+_PADRAO_PERGUNTA = re.compile(
+    r"^(?:o\s+que|qual|quais|como|por\s*que|porqu[eê]|quem|onde|quando|"
+    r"(?:me\s+)?explica|explique|fala\s+sobre|o\s+que\s+significa|o\s+que\s+[eé])\b",
+    re.IGNORECASE,
+)
+_PADRAO_COMANDO = re.compile(
+    rf"(?:{_PREFIXO_CORTESIA})?{_VERBOS_COMANDO}\b",
+    re.IGNORECASE,
+)
+
+
+def parece_comando_imperativo(texto: str) -> bool:
+    limpo = (texto or "").strip()
+    if not limpo or limpo.endswith("?"):
+        return False
+    if _PADRAO_PERGUNTA.match(limpo):
+        return False
+    return bool(_PADRAO_COMANDO.match(limpo))
+
 
 def tokenizar_texto(texto: str) -> set[str]:
     return {
@@ -69,6 +94,7 @@ def selecionar_acoes_para_prompt(
     texto_usuario: str,
     acoes_mapa: dict[str, Any],
     match_acao: Any,
+    permitir_dica_cpp: bool = True,
 ) -> tuple[list[str], list[str]]:
     texto_lower = (texto_usuario or "").lower()
     tokens = tokenizar_texto(texto_lower)
@@ -82,7 +108,13 @@ def selecionar_acoes_para_prompt(
         permitida_cpp = bool(getattr(match_acao, "permitida_para_role", False))
 
     casadas: list[str] = []
-    if gatilho_cpp and gatilho_cpp in acoes_mapa and permitida_cpp and score_cpp >= SCORE_DICA_MINIMO:
+    if (
+        permitir_dica_cpp
+        and gatilho_cpp
+        and gatilho_cpp in acoes_mapa
+        and permitida_cpp
+        and score_cpp >= SCORE_DICA_MINIMO
+    ):
         casadas.append(gatilho_cpp)
 
     for gatilho, acao in acoes_mapa.items():
@@ -114,8 +146,10 @@ def montar_mensagens(
     ja_salvou_user_no_db: bool = False,
 ) -> list[dict[str, str]]:
     mensagens: list[dict[str, str]] = []
+    eh_comando = parece_comando_imperativo(texto_usuario)
+
     try:
-        acoes_fonte = acoes_mapa if acoes_mapa else ([] if rt is not None else None)
+        acoes_fonte = acoes_mapa if (acoes_mapa and eh_comando) else ([] if rt is not None else None)
         prompt_texto = system_prompt(memorias, acoes=acoes_fonte)
         if prompt_texto:
             mensagens.append({"role": "system", "content": prompt_texto})
@@ -123,28 +157,41 @@ def montar_mensagens(
         console.print(f"[yellow]⚠️ Falha ao gerar system_prompt: {e}[/yellow]")
 
     if acoes_mapa:
-        casadas, restantes = selecionar_acoes_para_prompt(texto_usuario, acoes_mapa, match_acao)
-        dica_match = ""
-        if match_acao is not None:
-            gat = getattr(getattr(match_acao, "acao", None), "gatilho", "")
-            score = float(getattr(match_acao, "score", 0.0) or 0.0)
-            permitida = bool(getattr(match_acao, "permitida_para_role", False))
-            if permitida and score >= SCORE_DICA_MINIMO:
-                dica_match = (
-                    f" Candidato do C++ para esta entrada: {gat} "
-                    f"(score={score:.2f}, permitida={permitida})."
-                )
+        if eh_comando:
+            casadas, restantes = selecionar_acoes_para_prompt(
+                texto_usuario, acoes_mapa, match_acao, permitir_dica_cpp=True
+            )
+            dica_match = ""
+            if match_acao is not None:
+                gat = getattr(getattr(match_acao, "acao", None), "gatilho", "")
+                score = float(getattr(match_acao, "score", 0.0) or 0.0)
+                permitida = bool(getattr(match_acao, "permitida_para_role", False))
+                if permitida and score >= SCORE_DICA_MINIMO:
+                    dica_match = (
+                        f" Candidato do C++ para esta entrada: {gat} "
+                        f"(score={score:.2f}, permitida={permitida})."
+                    )
 
-        partes_acoes: list[str] = []
-        if casadas:
-            partes_acoes.append(f"Compatíveis com a entrada: {', '.join(casadas)}.")
-        partes_acoes.append(
-            f"Ações cadastradas ({len(acoes_mapa)}): {', '.join(casadas + restantes)}."
-        )
-        mensagens.append({
-            "role": "system",
-            "content": " ".join(partes_acoes) + dica_match + " Se for executar uma ação válida, inclua [AÇÃO: NOME_EXATO].",
-        })
+            partes_acoes: list[str] = []
+            if casadas:
+                partes_acoes.append(f"Compatíveis com a entrada: {', '.join(casadas)}.")
+            partes_acoes.append(
+                f"Ações cadastradas ({len(acoes_mapa)}): {', '.join(casadas + restantes)}."
+            )
+            mensagens.append({
+                "role": "system",
+                "content": " ".join(partes_acoes)
+                + dica_match
+                + " Se for executar uma ação válida, inclua [AÇÃO: NOME_EXATO].",
+            })
+        else:
+            mensagens.append({
+                "role": "system",
+                "content": (
+                    "A entrada do usuário é uma pergunta ou conversa geral, não um comando explícito. "
+                    "Responda normalmente sem incluir tags [AÇÃO: ...]."
+                ),
+            })
 
     hist_db = obter_historico_ollama(
         sessao_id=sessao_id or "",

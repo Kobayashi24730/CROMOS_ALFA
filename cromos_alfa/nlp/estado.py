@@ -1,4 +1,5 @@
-from typing import Any, Optional
+from __future__ import annotations
+from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
     from modules.cromos_bridge import CromosRuntime

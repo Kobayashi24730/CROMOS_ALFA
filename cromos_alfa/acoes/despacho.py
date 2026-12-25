@@ -6,6 +6,31 @@ from cromos_alfa.nlp import estado
 from cromos_alfa.nlp.config import SCORE_SEM_TAG_MINIMO, console
 from cromos_alfa.nlp.runtime import mapa_acoes_db, obter_runtime
 
+_PREFIXO_CORTESIA = r"^(?:por\s+favor|pfv|ei|mano|cromos)[,\s]+"
+_VERBOS_COMANDO = (
+    r"(?:abrir|abre|iniciar|inicia|executar|executa|rodar|roda|"
+    r"pesquisar|pesquisa|buscar|busca|procurar|procura|"
+    r"fechar|fecha|tocar|toca|mostrar|mostra|ligar|liga|desligar|desliga)"
+)
+_PADRAO_PERGUNTA = re.compile(
+    r"^(?:o\s+que|qual|quais|como|por\s*que|porqu[eê]|quem|onde|quando|"
+    r"(?:me\s+)?explica|explique|fala\s+sobre|o\s+que\s+significa|o\s+que\s+[eé])\b",
+    re.IGNORECASE,
+)
+_PADRAO_COMANDO = re.compile(
+    rf"(?:{_PREFIXO_CORTESIA})?{_VERBOS_COMANDO}\b",
+    re.IGNORECASE,
+)
+
+
+def _parece_comando_imperativo(entrada: str) -> bool:
+    texto = (entrada or "").strip()
+    if not texto or texto.endswith("?"):
+        return False
+    if _PADRAO_PERGUNTA.match(texto):
+        return False
+    return bool(_PADRAO_COMANDO.match(texto))
+
 
 def chat_process_sys_acao(texto: str, entrada_usuario: Optional[str] = None) -> None:
     match = re.search(r"\[A[CÇ][AÃ]O:\s*(.+?)\]", texto, re.IGNORECASE)
@@ -15,6 +40,12 @@ def chat_process_sys_acao(texto: str, entrada_usuario: Optional[str] = None) -> 
     rt = obter_runtime()
     entrada = (entrada_usuario or estado.ultima_entrada_usuario).strip()
 
+    # Sem tag explícita: só tenta fallback se a entrada parecer comando imperativo
+    if nome is None and not _parece_comando_imperativo(entrada):
+        return
+
+    limiar_sem_tag = max(SCORE_SEM_TAG_MINIMO, 0.90)
+
     if nome is None and rt is not None and entrada:
         resolver = getattr(rt.acoes, "resolver_acao", None)
         if callable(resolver):
@@ -23,7 +54,7 @@ def chat_process_sys_acao(texto: str, entrada_usuario: Optional[str] = None) -> 
                 if (
                     m_cpp is not None
                     and getattr(m_cpp, "permitida_para_role", False)
-                    and float(getattr(m_cpp, "score", 0.0) or 0.0) >= SCORE_SEM_TAG_MINIMO
+                    and float(getattr(m_cpp, "score", 0.0) or 0.0) >= limiar_sem_tag
                 ):
                     nome = m_cpp.acao.gatilho.strip().upper()
                     match_sem_tag = m_cpp
@@ -33,7 +64,7 @@ def chat_process_sys_acao(texto: str, entrada_usuario: Optional[str] = None) -> 
     if nome is None and estado.ultimo_match_acao is not None:
         if (
             getattr(estado.ultimo_match_acao, "permitida_para_role", False)
-            and float(getattr(estado.ultimo_match_acao, "score", 0.0) or 0.0) >= SCORE_SEM_TAG_MINIMO
+            and float(getattr(estado.ultimo_match_acao, "score", 0.0) or 0.0) >= limiar_sem_tag
         ):
             nome = estado.ultimo_match_acao.acao.gatilho.strip().upper()
             match_sem_tag = estado.ultimo_match_acao
