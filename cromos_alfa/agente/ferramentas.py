@@ -1,5 +1,15 @@
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, TypedDict
+
+
+class ResultadoFerramenta(TypedDict, total=False):
+    ok: bool                  #? obrigatório no retorno real
+    texto: str                #? obrigatório no retorno real (vai para o LLM / log)
+    dados: dict[str, Any]     
+
+
+HandlerFerramenta = Callable[[dict[str, Any], str], ResultadoFerramenta]
+ConfirmadorCallback = Callable[[str, dict[str, Any], bool], bool]
 
 
 @dataclass(frozen=True)
@@ -7,9 +17,36 @@ class FerramentaSpec:
     nome: str
     descricao: str
     parametros: dict[str, Any]
-    handler: Callable[[dict[str, Any], str], dict[str, Any]]
+    handler: HandlerFerramenta
     requer_confirmacao_padrao: bool = False
     gatilhos: tuple[str, ...] = ()
+
+
+@dataclass
+class FerramentaRuntime:
+    spec: FerramentaSpec
+    descricao: str
+    parametros: dict[str, Any]
+    requer_confirmacao: bool
+    ativo: bool = True
+
+    @property
+    def nome(self) -> str:
+        return self.spec.nome
+
+    @property
+    def handler(self) -> HandlerFerramenta:
+        return self.spec.handler
+
+    def to_ollama_tool(self) -> dict[str, Any]:
+        return {
+            "type": "function",
+            "function": {
+                "name": self.spec.nome,
+                "description": self.descricao,
+                "parameters": self.parametros,
+            },
+        }
 
 
 @dataclass(frozen=True)
@@ -19,6 +56,34 @@ class GatilhoRegra:
     argumentos_padrao: dict[str, Any] = field(default_factory=dict)
     requer_confirmacao: Optional[bool] = None
     ativo: bool = True
+
+
+def normalizar_resultado(retorno: Any) -> ResultadoFerramenta:
+    """Garante o contrato {'ok': bool, 'texto': str} mesmo em handlers legados."""
+    if not isinstance(retorno, dict):
+        ok = bool(retorno)
+        texto = "" if retorno is None else str(retorno)
+        return {
+            "ok": ok,
+            "texto": texto or ("Executado com sucesso." if ok else "Falha sem detalhe."),
+        }
+
+    ok = bool(retorno.get("ok", False))
+    texto = retorno.get("texto")
+    if not isinstance(texto, str) or not texto.strip():
+        erro = retorno.get("erro")
+        if isinstance(erro, str) and erro.strip():
+            texto = erro.strip()
+        elif "conteudo" in retorno:
+            texto = str(retorno["conteudo"])
+        else:
+            texto = "Executado com sucesso." if ok else "Falha na execução da ferramenta."
+
+    normalizado: ResultadoFerramenta = {"ok": ok, "texto": texto}
+    extras = {k: v for k, v in retorno.items() if k not in ("ok", "texto")}
+    if extras:
+        normalizado["dados"] = extras
+    return normalizado
 
 
 def to_ollama_tool(spec: FerramentaSpec) -> dict[str, Any]:
@@ -32,26 +97,48 @@ def to_ollama_tool(spec: FerramentaSpec) -> dict[str, Any]:
     }
 
 
+def _validar_parametros_schema(
+    parametros: Any,
+    fallback: dict[str, Any],
+) -> dict[str, Any]:
+    if not isinstance(parametros, dict):
+        return fallback
+    if parametros.get("type") != "object" or not isinstance(parametros.get("properties"), dict):
+        return fallback
+    return parametros
+
+
 class RegistroFerramentas:
     def __init__(self) -> None:
-        self._ferramentas: dict[str, FerramentaSpec] = {}
+        self._runtimes: dict[str, FerramentaRuntime] = {}
         self._gatilhos: dict[str, GatilhoRegra] = {}
 
     def registrar(self, spec: FerramentaSpec, sobrescrever: bool = True) -> None:
         nome = spec.nome.strip()
         if not nome:
             raise ValueError("Nome da ferramenta não pode ser vazio.")
-        if not sobrescrever and nome in self._ferramentas:
+        if not sobrescrever and nome in self._runtimes:
             raise KeyError(f"Ferramenta já registrada: {nome}")
-        self._ferramentas[nome] = spec
+
+        self._runtimes[nome] = FerramentaRuntime(
+            spec=spec,
+            descricao=spec.descricao,
+            parametros=dict(spec.parametros),
+            requer_confirmacao=spec.requer_confirmacao_padrao,
+            ativo=True,
+        )
 
         for g in spec.gatilhos:
             chave = g.strip().upper()
             if chave and chave not in self._gatilhos:
                 self._gatilhos[chave] = GatilhoRegra(gatilho=chave, ferramenta=nome)
 
+    def get_runtime(self, nome: str) -> Optional[FerramentaRuntime]:
+        return self._runtimes.get(nome.strip())
+
     def get(self, nome: str) -> Optional[FerramentaSpec]:
-        return self._ferramentas.get(nome.strip())
+        rt = self.get_runtime(nome)
+        return rt.spec if rt is not None else None
 
     def exigir(self, nome: str) -> FerramentaSpec:
         spec = self.get(nome)
@@ -61,7 +148,7 @@ class RegistroFerramentas:
 
     def registrar_gatilho(self, regra: GatilhoRegra) -> None:
         chave = regra.gatilho.strip().upper()
-        if regra.ferramenta not in self._ferramentas:
+        if regra.ferramenta not in self._runtimes:
             raise KeyError(
                 f"Gatilho '{chave}' aponta para ferramenta inexistente: {regra.ferramenta}"
             )
@@ -73,17 +160,111 @@ class RegistroFerramentas:
             ativo=regra.ativo,
         )
 
-    def resolver_gatilho(self, gatilho: str) -> Optional[tuple[FerramentaSpec, GatilhoRegra]]:
+    def resolver_gatilho(self, gatilho: str) -> Optional[tuple[FerramentaRuntime, GatilhoRegra]]:
         regra = self._gatilhos.get(gatilho.strip().upper())
         if regra is None or not regra.ativo:
             return None
-        spec = self._ferramentas.get(regra.ferramenta)
-        if spec is None:
+        rt = self._runtimes.get(regra.ferramenta)
+        if rt is None or not rt.ativo:
             return None
-        return spec, regra
+        return rt, regra
+
+    def aplicar_config_banco(self, linhas: list[dict[str, Any]]) -> dict[str, list[str]]:
+        """Aplica apenas metadata do banco em ferramentas já registradas em Python."""
+        aplicadas: list[str] = []
+        ignoradas: list[str] = []
+
+        for linha in linhas:
+            nome = str(linha.get("nome", "")).strip()
+            rt = self._runtimes.get(nome)
+            if rt is None:
+                if nome:
+                    ignoradas.append(nome)
+                continue
+
+            descricao = linha.get("descricao")
+            if isinstance(descricao, str) and descricao.strip():
+                rt.descricao = descricao.strip()
+
+            rt.parametros = _validar_parametros_schema(
+                linha.get("parametros_json"),
+                fallback=rt.spec.parametros,
+            )
+
+            if linha.get("requer_confirmacao") is not None:
+                rt.requer_confirmacao = bool(linha["requer_confirmacao"])
+
+            if linha.get("ativo") is not None:
+                rt.ativo = bool(linha["ativo"])
+
+            aplicadas.append(nome)
+
+        return {"aplicadas": aplicadas, "ignoradas": ignoradas}
 
     def listar_ollama_tools(self) -> list[dict[str, Any]]:
-        return [to_ollama_tool(spec) for spec in self._ferramentas.values()]
+        return [rt.to_ollama_tool() for rt in self._runtimes.values() if rt.ativo]
 
     def nomes(self) -> list[str]:
-        return sorted(self._ferramentas.keys())
+        return sorted(self._runtimes.keys())
+
+    def gatilhos_ativos(self) -> list[str]:
+        return sorted(k for k, v in self._gatilhos.items() if v.ativo)
+
+    def executar(
+        self,
+        nome: str,
+        args: dict[str, Any],
+        entrada_usuario: str,
+        confirmar: Optional[ConfirmadorCallback] = None,
+        requer_confirmacao_override: Optional[bool] = None,
+    ) -> ResultadoFerramenta:
+        rt = self.get_runtime(nome)
+        if rt is None:
+            return {"ok": False, "texto": f"Ferramenta desconhecida: {nome}"}
+        if not rt.ativo:
+            return {"ok": False, "texto": f"Ferramenta desativada: {rt.nome}"}
+
+        exige_conf = (
+            rt.requer_confirmacao
+            if requer_confirmacao_override is None
+            else requer_confirmacao_override
+        )
+        args_limpos = dict(args or {})
+
+        if exige_conf and confirmar is not None:
+            if not confirmar(rt.nome, args_limpos, True):
+                return {"ok": False, "texto": f"Execução de '{rt.nome}' cancelada."}
+
+        try:
+            bruto = rt.handler(args_limpos, entrada_usuario)
+        except Exception as exc:
+            return {"ok": False, "texto": f"Erro em '{rt.nome}': {exc}"}
+
+        return normalizar_resultado(bruto)
+
+    def executar_gatilho(
+        self,
+        gatilho: str,
+        args: Optional[dict[str, Any]],
+        entrada_usuario: str,
+        confirmar: Optional[ConfirmadorCallback] = None,
+    ) -> ResultadoFerramenta:
+        resolvido = self.resolver_gatilho(gatilho)
+        if resolvido is None:
+            return {"ok": False, "texto": f"Gatilho inativo ou inexistente: {gatilho}"}
+
+        rt, regra = resolvido
+        args_mesclados = {**regra.argumentos_padrao, **(args or {})}
+        exige_conf = (
+            rt.requer_confirmacao
+            if regra.requer_confirmacao is None
+            else regra.requer_confirmacao
+        )
+
+        return self.executar(
+            nome=rt.nome,
+            args=args_mesclados,
+            entrada_usuario=entrada_usuario,
+            confirmar=confirmar,
+            requer_confirmacao_override=exige_conf,
+        )
