@@ -1,0 +1,215 @@
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any, Callable, Optional
+
+from cromos_alfa.agente.ferramentas import (
+    ConfirmadorCallback,
+    RegistroFerramentas,
+    ResultadoFerramenta,
+)
+from cromos_alfa.agente.mensagens_agente import (
+    SYSTEM_PLANEJADOR,
+    montar_prompt_planejamento,
+)
+
+GerarTextoCallback = Callable[[str, str], str]
+RegistrarEventoCallback = Callable[[dict[str, Any]], None]
+
+
+@dataclass
+class ResultadoLaco:
+    resposta: str
+    passos_executados: list[dict[str, Any]] = field(default_factory=list)
+    erros_seguidos: int = 0
+    abortado_por_erro: bool = False
+
+
+def _extrair_json_plano(texto: str) -> list[dict[str, Any]]:
+    bruto = (texto or "").strip()
+    if not bruto:
+        return []
+
+    # Remove cercas ```json ... ``` se o 3B insistir em formatar
+    bruto = re.sub(r"^```(?:json)?\s*|\s*```$", "", bruto, flags=re.IGNORECASE | re.DOTALL).strip()
+
+    match = re.search(r"\{.*\}", bruto, flags=re.DOTALL)
+    if not match:
+        return []
+
+    try:
+        dados = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return []
+
+    passos = dados.get("passos")
+    if not isinstance(passos, list):
+        return []
+
+    return [p for p in passos if isinstance(p, dict)]
+
+
+def _executar_passo(
+    registro: RegistroFerramentas,
+    passo: dict[str, Any],
+    entrada_usuario: str,
+    confirmar: Optional[ConfirmadorCallback],
+) -> tuple[str, dict[str, Any], ResultadoFerramenta]:
+    ferramenta = str(passo.get("ferramenta", "")).strip()
+    gatilho = str(passo.get("gatilho", "")).strip()
+
+    args = {
+        k: v
+        for k, v in passo.items()
+        if k != "ferramenta" and v is not None and v != ""
+    }
+
+    # Caso 1: passo via gatilho (ex.: {"ferramenta": "executar_acao", "gatilho": "PESQUISAR_YOUTUBE", "termo": "gatinhos"}
+    # ou apenas {"gatilho": "ABRIR_YOUTUBE"})
+    if gatilho and (not ferramenta or ferramenta == "executar_acao"):
+        args_gatilho = {k: v for k, v in args.items() if k != "gatilho"}
+        res = registro.executar_gatilho(
+            gatilho=gatilho,
+            args=args_gatilho,
+            entrada_usuario=entrada_usuario,
+            confirmar=confirmar,
+        )
+        nome_log = ferramenta or "executar_acao"
+        args_log = {"gatilho": gatilho.upper(), **args_gatilho}
+        return nome_log, args_log, res
+
+    if not ferramenta:
+        return (
+            "passo_invalido",
+            args,
+            {"ok": False, "texto": "Passo sem 'ferramenta' ou 'gatilho' válido."},
+        )
+
+    res = registro.executar(
+        nome=ferramenta,
+        args=args,
+        entrada_usuario=entrada_usuario,
+        confirmar=confirmar,
+    )
+    return ferramenta, args, res
+
+
+def rodar_laco_agente(
+    entrada_usuario: str,
+    registro: RegistroFerramentas,
+    gerar_texto: GerarTextoCallback,
+    registrar_evento: RegistrarEventoCallback,
+    sessao_id: Optional[str] = None,
+    titulos_notas: Optional[list[str]] = None,
+    confirmar: Optional[ConfirmadorCallback] = None,
+    max_rodadas: int = 3,
+    max_erros_seguidos: int = 3,
+) -> ResultadoLaco:
+    gatilhos_ativos = registro.gatilhos_ativos()
+    notas_lista = list(titulos_notas or [])
+
+    prompt_plano = montar_prompt_planejamento(
+        entrada_usuario=entrada_usuario,
+        gatilhos_ativos=gatilhos_ativos,
+        titulos_notas=notas_lista,
+    )
+    bruto_plano = gerar_texto(SYSTEM_PLANEJADOR, prompt_plano)
+    plano = _extrair_json_plano(bruto_plano)[:max_rodadas]
+
+    historico_passos: list[dict[str, Any]] = []
+    contexto_modelo: list[dict[str, Any]] = []
+    erros_seguidos = 0
+    abortado_por_erro = False
+
+    for rodada, passo in enumerate(plano, start=1):
+        ferramenta, args_log, res = _executar_passo(
+            registro=registro,
+            passo=passo,
+            entrada_usuario=entrada_usuario,
+            confirmar=confirmar,
+        )
+
+        ok = bool(res.get("ok", False))
+        texto_res = str(res.get("texto", ""))
+
+        registro_passo = {
+            "rodada": rodada,
+            "ferramenta": ferramenta,
+            "args": args_log,
+            "resultado": dict(res),
+        }
+        historico_passos.append(registro_passo)
+        contexto_modelo.append(
+            {
+                "rodada": rodada,
+                "ferramenta": ferramenta,
+                "ok": ok,
+                "texto": texto_res,
+            }
+        )
+
+        registrar_evento(
+            {
+                "sessao_id": sessao_id,
+                "entrada_usuario": entrada_usuario,
+                "acao_disparada": args_log.get("gatilho"),
+                "ferramenta": ferramenta,
+                "argumentos_json": args_log,
+                "resultado_json": dict(res),
+                "sucesso": ok,
+            }
+        )
+
+        if ok:
+            erros_seguidos = 0
+        else:
+            erros_seguidos += 1
+            if erros_seguidos >= max_erros_seguidos:
+                abortado_por_erro = True
+                break
+
+    system_final = (
+        "Você é o CROMOS_ALFA, um assistente pessoal local. "
+        "Responda em português de forma direta e objetiva. "
+        "Se ferramentas foram executadas, informe o que deu certo ou falhou com base nos resultados. "
+        "Se nenhuma ferramenta foi necessária, responda à pergunta diretamente."
+    )
+    payload_final = json.dumps(
+        {
+            "pedido": entrada_usuario,
+            "abortado_por_erro": abortado_por_erro,
+            "resultados": contexto_modelo,
+        },
+        ensure_ascii=False,
+    )
+    resposta = gerar_texto(system_final, payload_final).strip()
+
+    ultimo_gatilho = (
+        historico_passos[-1]["args"].get("gatilho")
+        if historico_passos
+        else None
+    )
+    registrar_evento(
+        {
+            "sessao_id": sessao_id,
+            "entrada_usuario": entrada_usuario,
+            "resposta_ia": resposta,
+            "acao_disparada": ultimo_gatilho,
+            "ferramenta": "resposta_final",
+            "argumentos_json": None,
+            "resultado_json": {
+                "total_passos": len(historico_passos),
+                "abortado_por_erro": abortado_por_erro,
+            },
+            "sucesso": not abortado_por_erro,
+        }
+    )
+
+    return ResultadoLaco(
+        resposta=resposta,
+        passos_executados=historico_passos,
+        erros_seguidos=erros_seguidos,
+        abortado_por_erro=abortado_por_erro,
+    )
