@@ -114,7 +114,7 @@ def preparar_audio(
     forcar_fala: bool = False,
 ) -> tuple[str, Any]:
     #? Prepara o texto para TTS e, se houver sintetizador plugado, gera/toca o áudio.
-    texto_audio = sanatizr_texto_para_audio(texto, max_chars=max_chars)
+    texto_audio = sanitizar_texto_para_audio(texto, max_chars=max_chars)
     if not texto_audio:
         return "", None
 

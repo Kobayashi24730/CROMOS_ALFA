@@ -59,7 +59,7 @@ class GatilhoRegra:
 
 
 def normalizar_resultado(retorno: Any) -> ResultadoFerramenta:
-    """Garante o contrato {'ok': bool, 'texto': str} mesmo em handlers legados."""
+    #? Garante o contrato {'ok': bool, 'texto': str} mesmo em handlers legados.
     if not isinstance(retorno, dict):
         ok = bool(retorno)
         texto = "" if retorno is None else str(retorno)
