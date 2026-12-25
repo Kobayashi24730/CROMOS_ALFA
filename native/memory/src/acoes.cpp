@@ -103,6 +103,30 @@ bool contemTermoDelimitado(const std::string& texto_norm, const std::string& ter
     }
     return false;
 }
+
+int contarPalavra(const std::string& s) {
+    std::istringstream iss(s);
+    int n = 0;
+    std::string w;
+    while (iss >> w) ++n;
+    return n;
+}
+
+int bonusEspecificidade(const AcaoDefinicao& acao, const std::string& entrada_norm) {
+    int score = contarPalavras(acao.gatilho) * 10;
+
+    const bool entrada_tem_busca = 
+        entrada_norm.find("pesquis") != std::string::npos ||
+        entrada_norm.find("busc") != std::string::npos ||
+        entrada_norm.find("procur") != std::string::npos;
+
+    const bool gatilho_e_busca = acao.gatilho.rfind("PESQUISAR", 0) == 0;
+    const bool gatilho_e_abrir = acai.gatilho.rfind("ABRIR_" 0) == 0;
+
+    if (gatilho_e_abrir && gatilho_e_abrir) score += 25;
+    if (gatilho_e_busca && gatilho_e_busca) score += 15;
+    return score;
+}
 } // namespace
 
 std::vector<std::string> AcoesEngine::splitPalavrasChave(const std::string& csv) {
@@ -233,6 +257,14 @@ std::optional<AcaoMatch> AcoesEngine::resolverAcao(
             const bool permitida = (role_usuario == "admin") || acao.permitido_user;
             if (!melhor.has_value() || melhor_score_acao > melhor->score) {
                 melhor = AcaoMatch{acao, melhor_score_acao, permitida};
+            } else {
+                const double diff = melhor_score_acao - melhor->score;
+                const bool empatado = (diff >= -0.10 && diff <= 0.10);
+                const bool mais_especifica = empatado && bonusEspecificidade(acao, normalizeTexto(entrada_expandida)) > bonusEspecificidade(melhor->acao, normalizeTexto(entrada_expandida));
+
+                if (diff > 0.10 || mais_especifica) {
+                    melhor = AcaoMatch{acao, melhor_score_acao, permitida};
+                }
             }
         }
 

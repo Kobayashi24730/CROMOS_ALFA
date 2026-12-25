@@ -23,7 +23,7 @@ MAX_ACOES_PROMPT = int(os.getenv("MAX_ACOES_PROMPT", "80"))
 
 KW_TAMANHO_MINIMO = 3
 SCORE_DICA_MINIMO = 0.55
-SCORE_SEM_TAG_MINIMO = 0.90
+SCORE_SEM_TAG_MINIMO = 0.85
 
 STOPWORDS_PT = {
     "a", "o", "os", "as", "um", "uma", "de", "do", "da", "dos", "das",
