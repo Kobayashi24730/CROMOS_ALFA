@@ -44,12 +44,26 @@ def _extrair_json_plano(texto: str) -> list[dict[str, Any]]:
     except json.JSONDecodeError:
         return []
 
+    if not isinstance(dados, dict):
+        return []
+
     passos = dados.get("passos")
     if not isinstance(passos, list):
         return []
 
     return [p for p in passos if isinstance(p, dict)]
 
+def _emitir_evento(
+    registrar_evento: Optional[RegistrarEventoCallback],
+    evento: dict[str, Any],
+) -> None:
+    if registrar_evento is None:
+        return
+    try:
+        registrar_evento(evento)
+    except Exception:
+        #? Falha de telemetria/banco não deve abortar a resposta ao usuário
+        pass
 
 def _executar_passo(
     registro: RegistroFerramentas,
@@ -150,7 +164,8 @@ def rodar_laco_agente(
             }
         )
 
-        registrar_evento(
+        _emitir_evento(
+            registrar_evento,
             {
                 "sessao_id": sessao_id,
                 "entrada_usuario": entrada_usuario,
@@ -159,7 +174,7 @@ def rodar_laco_agente(
                 "argumentos_json": args_log,
                 "resultado_json": dict(res),
                 "sucesso": ok,
-            }
+            },
         )
 
         if ok:
@@ -191,7 +206,9 @@ def rodar_laco_agente(
         if historico_passos
         else None
     )
-    registrar_evento(
+
+    _emitir_evento(
+        registrar_evento,
         {
             "sessao_id": sessao_id,
             "entrada_usuario": entrada_usuario,
@@ -206,7 +223,7 @@ def rodar_laco_agente(
             "sucesso": not abortado_por_erro,
         }
     )
-
+    
     return ResultadoLaco(
         resposta=resposta,
         passos_executados=historico_passos,

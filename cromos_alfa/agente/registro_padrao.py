@@ -1,0 +1,123 @@
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any, Callable, Optional
+
+from cromos_alfa.agente.ferramentas import (
+    FerramentaSpec,
+    GatilhoRegra,
+    RegistroFerramentas,
+    ResultadoFerramenta,
+    normalizar_resultado,
+)
+from cromos_alfa.agente.notas import specs_notas
+
+ExecutarAcaoTipadaCallback = Callable[[str, dict[str, Any], str], Any]
+
+
+def _normalizar_gatilho(nome: Any) -> str:
+    return str(nome or "").strip().upper()
+
+def _extrair_flag_bool(meta: Mapping[str, Any], *chaves: str, padrao: bool = False) -> bool:
+    for chave in chaves:
+        if chave in meta and meta[chave] is not None:
+            return bool(meta[chave])
+
+    return padrao
+
+def _criar_handler_executar_acao(
+    executar_acao_tipada: ExecutarAcaoTipadaCallback,
+) -> Callable[[dict[str, Any], str], ResultadoFerramenta]:
+    def _handler(args: dict[str, Any], entrada_usuario: str) -> ResultadoFerramenta:
+        gatilho = _normalizar_gatilho(args.get("gatilho") or args.get("acao"))
+        if not gatilho:
+            return {"ok": False, "texto": "Gatilho da ação não informado."}
+
+        args_acao = {
+            k: v
+            for k, v in args.items()
+            if k not in ("gatilho", "acao") and not str(k).startswith("_")
+        }
+
+        try:
+            bruto = executar_acao_tipada(gatilho, args_acao, entrada_usuario)
+        except Exception as exc:
+            return {"ok": False, "texto": f"Erro ao executar '{gatilho}': {exc}"}
+        return normalizar_resultado(bruto)
+
+    return _handler
+
+def montar_registro(
+    acoes_mapa: Mapping[str, Mapping[str, Any]],
+    *,
+    executar_acao_tipada: ExecutarAcaoTipadaCallback,
+    incluir_editar_nota: bool = True,
+    linhas_config_banco: Optional[list[dict[str, Any]]] = None,
+) -> RegistroFerramentas:
+    #? Monta o RegistroFerramentas padrão do CROMOS_ALFA a partir do mapa de ações.
+    registro = RegistroFerramentas()
+
+    spec_executar_acao = FerramentaSpec(
+        nome="executar_acao",
+        descricao="Executa uma ação local cadastrada no CROMOS_ALFA a partir de um gatilho.",
+        parametros={
+            "type": "object",
+            "properties": {
+                "gatilho": {"type": "string", "description": "Nome do gatilho em MAIÚSCULAS"},
+                "termo": {"type": "string", "description": "Termo opcional para busca/ação"},
+            },
+            "required": ["gatilho"],
+        },
+        handler=_criar_handler_executar_acao(executar_acao_tipada),
+    )
+
+    spec_ler_nota, spec_salvar_nota, spec_editar_nota = specs_notas()
+    registro.registrar(spec_executar_acao)
+    registro.registrar(spec_ler_nota)
+    registro.registrar(spec_salvar_nota)
+    if incluir_editar_nota:
+        registro.registrar(spec_editar_nota)
+
+    for chave_raw, meta in (acoes_mapa or {}).items():
+        if not isinstance(meta, Mapping):
+            continue
+
+        gatilho = _normalizar_gatilho(meta.get("gatilho") or chave_raw)
+        if not gatilho:
+            continue
+
+        permitido_user = _extrair_flag_bool(
+            meta,
+            "permitido_user",
+            "permitido_usuario",
+            padrao=False,
+        )
+        if not permitido_user:
+            continue
+
+        requer_confirmacao = _extrair_flag_bool(
+            meta,
+            "requer_confirmacao",
+            padrao=False,
+        )
+
+        ativo = _extrair_flag_bool(
+            meta,
+            "ativo",
+            padrao=True,
+        )
+
+        registro.registrar_gatilho(
+            GatilhoRegra(
+                gatilho=gatilho,
+                ferramenta="executar_acao",
+                argumentos_padrao={"gatilho": gatilho},
+                requer_confirmacao=requer_confirmacao,
+                ativo=ativo,
+            )
+        )
+
+    if linhas_config_banco:
+        registro.aplicar_config_banco(linhas_config_banco)
+
+    return registro
