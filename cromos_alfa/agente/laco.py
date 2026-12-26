@@ -65,6 +65,9 @@ def _emitir_evento(
         #? Falha de telemetria/banco não deve abortar a resposta ao usuário
         pass
 
+def _normalizar_gatilho(nome: str) -> str:
+    return re.sub(r"\s+", " ", nome.replace("_", " ")).strip().upper()
+
 def _executar_passo(
     registro: RegistroFerramentas,
     passo: dict[str, Any],
@@ -73,6 +76,8 @@ def _executar_passo(
 ) -> tuple[str, dict[str, Any], ResultadoFerramenta]:
     ferramenta = str(passo.get("ferramenta", "")).strip()
     gatilho = str(passo.get("gatilho", "")).strip()
+    gatilhos_raw = registro.gatilhos_ativos()
+    mapa_gatilhos = {_normalizar_gatilho(g): g for g in gatilhos_raw}
 
     args = {
         k: v
@@ -80,19 +85,32 @@ def _executar_passo(
         if k != "ferramenta" and v is not None and v != ""
     }
 
-    # Caso 1: passo via gatilho (ex.: {"ferramenta": "executar_acao", "gatilho": "PESQUISAR_YOUTUBE", "termo": "gatinhos"}
-    # ou apenas {"gatilho": "ABRIR_YOUTUBE"})
-    if gatilho and (not ferramenta or ferramenta == "executar_acao"):
+    #? Caso 1: passo via gatilho explícito
+    if gatilho:
+        gatilho_norm = _normalizar_gatilho(gatilho)
+        gatilho_resolvido = mapa_gatilhos.get(gatilho_norm, gatilho.upper())
         args_gatilho = {k: v for k, v in args.items() if k != "gatilho"}
         res = registro.executar_gatilho(
-            gatilho=gatilho,
+            gatilho=gatilho_resolvido,
             args=args_gatilho,
             entrada_usuario=entrada_usuario,
             confirmar=confirmar,
         )
-        nome_log = ferramenta or "executar_acao"
-        args_log = {"gatilho": gatilho.upper(), **args_gatilho}
-        return nome_log, args_log, res
+        args_log = {"gatilho": gatilho_resolvido, **args_gatilho}
+        return "executar_acao", args_log, res
+
+    #? Caso 2: modelo colocou o nome do gatilho no campo `ferramenta`
+    ferramenta_norm = _normalizar_gatilho(ferramenta)
+    if not gatilho and ferramenta_norm in mapa_gatilhos:
+        gatilho_resolvido = mapa_gatilhos[ferramenta_norm]
+        res = registro.executar_gatilho(
+            gatilho=gatilho_resolvido,
+            args=args,
+            entrada_usuario=entrada_usuario,
+            confirmar=confirmar,
+        )
+        args_log = {"gatilho": gatilho_resolvido, **args}
+        return "executar_acao", args_log, res
 
     if not ferramenta:
         return (
@@ -159,8 +177,33 @@ def rodar_laco_agente(
     contexto_modelo: list[dict[str, Any]] = []
     erros_seguidos = 0
     abortado_por_erro = False
+    gatilhos_vistos: set[tuple[str, str]] = set()
+    pesquisa_ja_executada = False
 
     for rodada, passo in enumerate(plano, start=1):
+        gatilho_candidato = _normalizar_gatilho(
+            str(passo.get("gatilho") or passo.get("ferramenta") or "")
+        )
+        termo_candidato = str(
+            passo.get("termo") or passo.get("query") or passo.get("busca") or ""
+        ).strip()
+
+        termo_norm = "" if termo_candidato.lower() in ("{termo}", "termo", "none", "null") else termo_candidato.lower()
+        #? Bloqueia chamadas de pesquisa sem termo explícito no passo (evita search_query= vazio)
+        eh_pesquisa = any(p in gatilho_candidato for p in ("PESQUIS", "BUSC", "PROCUR"))
+        if eh_pesquisa:
+            if pesquisa_ja_executada and not termo_norm:
+                continue
+            if not termo_norm and historico_passos:
+                continue
+
+        #? Evita repetir exatamente o mesmo gatilho + termo no mesmo turno
+        chave_dedup = (gatilho_candidato, termo_norm)
+        if gatilho_candidato and chave_dedup in gatilhos_vistos:
+            continue
+        if gatilho_candidato:
+            gatilhos_vistos.add(chave_dedup)
+
         ferramenta, args_log, res = _executar_passo(
             registro=registro,
             passo=passo,
@@ -169,6 +212,8 @@ def rodar_laco_agente(
         )
 
         ok = bool(res.get("ok", False))
+        if ok and eh_pesquisa:
+            pesquisa_ja_executada = True
         texto_res = str(res.get("texto", ""))
 
         registro_passo = {

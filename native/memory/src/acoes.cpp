@@ -224,6 +224,7 @@ std::optional<AcaoMatch> AcoesEngine::resolverAcao(
 ) {
     //? Busca palavras aprendidas para enriquecer termos conhecidos pelo usuário
     std::string entrada_expandida = entrada_usuario;
+    const std::string entrada_norm = normalizeTexto(entrada_usuario);
     {
         pqxx::work txn(db.getConnection());
         auto palavras = txn.exec(
@@ -258,13 +259,13 @@ std::optional<AcaoMatch> AcoesEngine::resolverAcao(
             if (!melhor.has_value() || melhor_score_acao > melhor->score) {
                 melhor = AcaoMatch{acao, melhor_score_acao, permitida};
             } else {
-                const double diff = score - melhor->score;
+                const double diff = melhor_score_acao - melhor->score;
                 const bool na_faixa = std::abs(diff) <= 0.10;
                 const bool vence = na_faixa
                     ? bonusEspecificidade(acao, entrada_norm) > bonusEspecificidade(melhor->acao, entrada_norm)
-                    : diff > 0;
+                    : diff > 0.0;
 
-                if (diff > 0.10 || mais_especifica) {
+                if (vence) {
                     melhor = AcaoMatch{acao, melhor_score_acao, permitida};
                 }
             }

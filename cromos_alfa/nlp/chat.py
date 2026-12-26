@@ -113,8 +113,8 @@ def _adaptar_retorno_executor(bruto: Any, gatilho: str) -> dict[str, Any]:
         return {"ok": False, "texto": f"Falha sem detalhe ao executar '{gatilho}'."}
 
     if isinstance(bruto, dict):
-        ok = bool(bruto.get("Ok", False))
-        texto = str(bruto.get(texto) or bruto.get("mensagem") or "").strip()
+        ok = bool(bruto.get("ok", bruto.get("Ok", False)))
+        texto = str(bruto.get("texto") or bruto.get("mensagem") or "").strip()
         if not texto:
             texto = "OK" if ok else f"Falha sem detalhe ao executar '{gatilho}'."
         return {"ok": ok, "texto": texto}
@@ -126,12 +126,28 @@ def _adaptar_retorno_executor(bruto: Any, gatilho: str) -> dict[str, Any]:
         return {"ok": False, "texto": texto}
     if lower.startswith("erro:") or lower.startswith("erro ") or lower.startswith("falha"):
         return {"ok": False, "texto": texto}
-    if lower.startswith("ok"):
-        limpo = texto[3:].strip() or "OK"
-        return {"ok": True, "texto": limpo}
+    if lower.startswith("ok:") or lower == "ok":
+        limpo = texto[3:].strip() if lower.startswith("ok:") else "OK"
+        return {"ok": True, "texto": limpo or "OK"}
     if not texto:
         return {"ok": False, "texto": f"Falha sem detalhe ao executar '{gatilho}'."}
     return {"ok": True, "texto": texto}
+
+def _extrair_termo_pesquisa(entrada_usuario: str, args: dict[str, Any]) -> str:
+    for chave in ("termo", "query", "busca", "texto_ia", "alvo"):
+        val = str(args.get(chave) or "").strip()
+        if val and val.lower() not in ("{termo}", "termo", "none", "null"):
+            return val
+
+    m = re.search(
+        r"\b(?:pesquisa(?:r)?|busca(?:r)?|procura(?:r)?)\s+(?:por\s+)?(.+)$",
+        (entrada_usuario or "").strip(),
+        flags=re.IGNORECASE
+    )
+
+    if m:
+        return m.group(1).strip().strip('"').strip("'")
+    return ""
 
 def _criar_adaptador_acao_tipada(acoes_mapa: dict[str, Any]):
     def _adaptador(gatilho: str, args: dict[str, Any], entrada_usuario: str) -> dict[str, Any]:
@@ -156,7 +172,20 @@ def _criar_adaptador_acao_tipada(acoes_mapa: dict[str, Any]):
         if not alvo:
             alvo = str(args.get("alvo") or args.get("termo") or args.get("query") or "").strip()
 
-        texto_ia = str(args.get("texto_ia") or args.get("termo") or entrada_usuario).strip()
+        eh_pesquisa = any(p in chave for p in ("PESQUIS", "BUSC", "PROCUR")) or (
+            "{termo}" in alvo.lower()
+        )
+        termo = _extrair_termo_pesquisa(entrada_usuario, args) if eh_pesquisa else ""
+
+        if "{termo}" in alvo.lower():
+            if not termo:
+                return {
+                    "ok": False,
+                    "texto": f"Termo de busca ausente para '{chave}'.",
+                }
+            alvo = re.sub(r"\{termo\}", termo, alvo, flags=re.IGNORECASE)
+
+        texto_ia = (termo or str(args.get("texto_ia") or args.get("termo") or entrada_usuario).strip())
 
         try:
             bruto = executar_acao_tipada(
@@ -257,7 +286,7 @@ def _processar_com_agente(
         titulos_notas=notas_disponiveis,
     )
 
-    resposta_ia = resultado.resposta.strip()
+    resposta_ia = _sanitizar_resposta_agente(resultado.resposta, resultado.passos_executados)
     estado.historico_sessao.append({"role": "user", "content": texto_limpo})
     estado.historico_sessao.append({"role": "assistant", "content": resposta_ia})
 
@@ -265,6 +294,29 @@ def _processar_com_agente(
         salvar_historico_json(estado.historico_sessao)
 
     return resposta_ia
+
+def _sanitizar_resposta_agente(texto: str, passos: list[dict[str, Any]] | None = None) -> str:
+    limpo = re.sub(
+        r"\[(?:A[ÇC][ÃA]O|ACAO|ABIR)[^\]]*\]",
+        "",
+        texto or "",
+        flags=re.IGNORECASE,
+    ).strip()
+    limpo = re.sub(r"\n{3,}", "\n\n", limpo).strip()
+
+    if limpo:
+        return limpo
+
+    if passos:
+        partes = []
+        for p in passos:
+            res = p.get("resultado") or {}
+            ok = bool(res.get("ok"))
+            nome = (p.get("args") or {}).get("gatilho") or p.get("ferramenta") or "passo"
+            partes.append(f"{nome}: {'ok' if ok else res.get('texto') or 'falhou'}")
+        return " | ".join(partes)
+
+    return ""
     
 def chat_process(texto_usuario: str) -> str:
     texto_limpo = texto_usuario.strip()
@@ -282,6 +334,7 @@ def chat_process(texto_usuario: str) -> str:
         try:
             resposta = _processar_com_agente(texto_limpo, rt, sessao_id, acoes_mapa)
             estado.ultimo_turno_usou_agente = True
+            return _sanitizar_resposta_agente(resposta)
         except Exception as exc:
             console.print(f"[yellow]⚠️ Falha no laço do agente, usando chat direto: {exc}[/yellow]")
 
@@ -325,7 +378,8 @@ def chat_process(texto_usuario: str) -> str:
 
         acao_disparada = (
             match_acao.acao.gatilho
-            if match_acao is not None and getattr(match_acao, "permitida_para_role", False)
+            if match_acao is not None and getattr(match_acao, "acao", None) is not None
+            and getattr(match_acao, "permitida_para_role", False)
             else "Nenhuma"
         )
 
