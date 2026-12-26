@@ -191,12 +191,6 @@ def _criar_adaptador_acao_tipada(acoes_mapa: dict[str, Any]):
             "{termo}" in alvo.lower()
         )
         termo = _extrair_termo_pesquisa(entrada_usuario, args) if eh_pesquisa else ""
-        print("\n========== DEBUG PESQUISA ==========")
-        print("ENTRADA:", repr(entrada_usuario))
-        print("ARGS:", repr(args))
-        print("TERMO EXTRAÍDO:", repr(termo))
-        print("ALVO ORIGINAL:", repr(alvo))
-        print("===================================")
 
         if "{termo}" in alvo.lower():
             if not termo:
@@ -210,13 +204,20 @@ def _criar_adaptador_acao_tipada(acoes_mapa: dict[str, Any]):
         texto_ia = (termo or str(args.get("texto_ia") or args.get("termo") or entrada_usuario).strip())
 
         try:
+            _DESTRUTIVO_RE = re.compile(
+                r"\b(shutdown|restart|del|rmdir|format)\b",
+                flags=re.IGNORECASE,
+            )
+
+            eh_destrutivo = tipo_acao == "comando_sistema" and bool(_DESTRUTIVO_RE.search(alvo))
+            ja_confirmado = bool(args.get("ja_confirmado", False)) and not eh_destrutivo
             bruto = executar_acao_tipada(
                 tipo_acao,
                 alvo,
                 texto_ia,
                 entrada_usuario,
                 gatilho=chave,
-                ja_confirmado=True,
+                ja_confirmado=ja_confirmado,
             )
         except TypeError:
             #? Fallback caso algum mock/stub de teste ainda use assinatura posicional curta

@@ -5,7 +5,9 @@ from rich.console import Console
 
 from cromos_alfa.acoes import chat_process_sys_acao
 from cromos_alfa.layout.estrutura import render_layout_cromos
+from cromos_alfa.nlp import estado
 from cromos_alfa.nlp.chat import chat_process
+from cromos_alfa.nlp.diagnostico_logs import formatar_resumo_logs
 from cromos_alfa.nlp.runtime import obter_runtime
 from modules.resposta import apresentar_chat, entregar_resposta
 
@@ -38,11 +40,8 @@ def processar_turno_ia(texto_usuario: str,
         return True
 
     texto_limpo = texto_usuario.strip()
-    if any(
-        palavra in texto_limpo.lower()
-        for list_p in ["sair", "encerrar", "fechar assistente"]
-        for palavra in list_p.split()
-    ):
+    tokens = {t.strip(".,!?").lower() for t in texto_limpo.split()}
+    if tokens & {"sair", "encerrar"} or "echar assistente" in texto_limpo.lower():
         apresentar_chat(
             "Até logo, CROMOS está encerrando...",
             titulo="CROMOS_ALFA",
@@ -114,6 +113,17 @@ def main() -> None:
         elif entrada == "/voz":
             if not fluxo_voz(responder_em_audio=True):
                 break
+        elif entrada.lower() == "/logs":
+            resumo = formatar_resumo_logs()
+            entregar_resposta(
+                resumo,
+                modo="texto",
+                sintetizador_audio=None,
+                titulo="CROMOS_ALFA — Diagnóstico",
+                ok=True,
+                console=console,
+                usar_painel=True,
+            )
         elif entrada == "/limpar":
             console.clear()
         elif entrada == "/sair":
