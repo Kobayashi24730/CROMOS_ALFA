@@ -205,12 +205,18 @@ def _criar_adaptador_acao_tipada(acoes_mapa: dict[str, Any]):
 
         try:
             _DESTRUTIVO_RE = re.compile(
-                r"\b(shutdown|restart|del|rmdir|format)\b",
+                r"\b("
+                r"shutdown|restart|del|erase|rmdir|rd|format|"
+                r"taskkill|remove-item|ri|clear-content|diskpart|bcdedit|cipher"
+                r")\b",
                 flags=re.IGNORECASE,
             )
 
+            requer_confirmacao_db = bool(_ler_meta_acao(meta, "requer_confirmacao", "false").lower() in ("1", "true", "sim", "yes"))
             eh_destrutivo = tipo_acao == "comando_sistema" and bool(_DESTRUTIVO_RE.search(alvo))
-            ja_confirmado = bool(args.get("ja_confirmado", False)) and not eh_destrutivo
+            confirmado_registro = bool(args.get("_confirmado_registro", False))
+            ja_confirmado = confirmado_registro and not (requer_confirmacao_db or eh_destrutivo)
+            
             bruto = executar_acao_tipada(
                 tipo_acao,
                 alvo,

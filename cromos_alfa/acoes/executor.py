@@ -14,6 +14,13 @@ from cromos_alfa.acoes.busca import (
 from cromos_alfa.nlp.config import console
 
 _PLACEHOLDER_RE = re.compile(r"\{[a-zA-Z0-9_]+\}")
+_COMANDO_DESTRUTIVO_RE = re.compile(
+    r"\b("
+    r"shutdown|restart|del|erase|rmdir|rd|format|"
+    r"taskkill|remove-item|ri|clear-content|diskpart|bcdedit|cipher"
+    r")\b",
+    flags=re.IGNORECASE,
+)
 
 
 def confirmar_execucao_acao(nome: str, alvo: str, motivo: str) -> bool:
@@ -132,9 +139,7 @@ def executar_acao_tipada(
         if not alvo_limpo:
             return {"ok": False, "texto": "alvo vazio para comando_sistema"}
 
-        if not ja_confirmado and re.search(
-            r"\b(shutdown|restart|del|rmdir|format)\b", alvo_limpo, re.IGNORECASE
-        ):
+        if not ja_confirmado and _COMANDO_DESTRUTIVO_RE.search(alvo_limpo):
             if not confirmar_execucao_acao(
                 gatilho or "COMANDO", alvo_limpo, "comando destrutivo"
             ):

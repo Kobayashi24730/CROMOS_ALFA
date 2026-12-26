@@ -3,20 +3,81 @@ param(
     [switch]$OnlyTests,
     [switch]$NoTests,
     [switch]$NoLogWindow,
-    [switch]$StrictOllama
+    [switch]$StrictOllama,
+    [string]$PythonExe = "",
+    [string]$UcrtBin = ""
 )
 
 $ErrorActionPreference = "Stop"
-$RepoRoot = "C:\Users\Ajent\IdeaProjects\CROMOS_ALFA"
-$PenvPy = "C:\Users\Ajent\.platformio\penv\Scripts\python.exe"
-$UcrtBin = "C:\msys64\ucrt64\bin"
 
+# Raiz derivada da localização do script (sem caminho fixo de usuário)
+$RepoRoot = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
 Set-Location $RepoRoot
 
+# Carrega .env se existir (sem sobrescrever variáveis já exportadas no ambiente)
+$EnvFile = Join-Path $RepoRoot ".env"
+if (Test-Path $EnvFile) {
+    Get-Content -Path $EnvFile -Encoding UTF8 | ForEach-Object {
+        $line = $_.Trim()
+        if (-not $line -or $line.StartsWith("#")) { return }
+        if ($line -match "^([A-Za-z_][A-Za-z0-9_]*)=(.*)$") {
+            $k = $matches[1]
+            $v = $matches[2].Trim().Trim('"').Trim("'")
+            $existing = [Environment]::GetEnvironmentVariable($k, "Process")
+            if ([string]::IsNullOrEmpty($existing)) {
+                [Environment]::SetEnvironmentVariable($k, $v, "Process")
+            }
+        }
+    }
+}
+
+# Resolução portável do Python do PlatformIO (com fallback)
+if (-not $PythonExe) {
+    $candidates = @(
+        (Join-Path $env:USERPROFILE ".platformio\penv\Scripts\python.exe"),
+        (Join-Path $env:PLATFORMIO_CORE_DIR "penv\Scripts\python.exe")
+    ) | Where-Object { $_ -and (Test-Path $_) }
+
+    if ($candidates.Count -gt 0) {
+        $PythonExe = $candidates[0]
+    } else {
+        $cmdPy = Get-Command python -ErrorAction SilentlyContinue
+        if ($cmdPy) { $PythonExe = $cmdPy.Source }
+    }
+}
+
+if (-not $PythonExe -or -not (Test-Path $PythonExe)) {
+    Write-Host "Python nao encontrado (verifique PlatformIO penv ou passe -PythonExe)." -ForegroundColor Red
+    exit 2
+}
+
+# Resolução portável do MSYS2 UCRT64 bin
+if (-not $UcrtBin) {
+    $ucrtCandidates = @(
+        $env:CROMOS_UCRT_BIN,
+        "C:\msys64\ucrt64\bin",
+        (Join-Path $env:MSYS2_ROOT "ucrt64\bin")
+    ) | Where-Object { $_ -and (Test-Path $_) }
+
+    $UcrtBin = if ($ucrtCandidates.Count -gt 0) { $ucrtCandidates[0] } else { "" }
+}
+
+if ($UcrtBin -and (Test-Path $UcrtBin)) {
+    $env:PATH = "$UcrtBin;$env:PATH"
+} else {
+    Write-Host "Aviso: diretorio UCRT64 nao encontrado; prosseguindo com PATH atual." -ForegroundColor Yellow
+}
+
+# Variáveis de runtime / encoding
+if ([string]::IsNullOrEmpty($env:MODO_AGENTE)) { $env:MODO_AGENTE = "1" }
 $env:PYTHONPATH = "."
-$env:MODO_AGENTE = "1"
 $env:PYTHONUTF8 = "1"
-$env:PATH = "$UcrtBin;$env:PATH"
+$env:PYTHONIOENCODING = "utf-8"
+$env:FORCE_COLOR = "1"
+
+$OllamaHost = if ($env:OLLAMA_HOST) { $env:OLLAMA_HOST.TrimEnd("/") } else { "http://127.0.0.1:11435" }
+$ModeloOllama = if ($env:MODELO_OLLAMA) { $env:MODELO_OLLAMA.Trim() } else { "llama3.2:3b" }
+$env:OLLAMA_HOST = $OllamaHost
 
 $LogDir = Join-Path $RepoRoot "logs"
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
@@ -28,42 +89,33 @@ $env:CROMOS_LOG_DIR = $LogDir
 $env:CROMOS_TEST_LOG = $TestLog
 $env:CROMOS_AGENT_LOG = $AgentLog
 
-if (-not (Test-Path $PenvPy)) {
-    Write-Host "Python do PlatformIO nao encontrado: $PenvPy" -ForegroundColor Red
-    exit 2
-}
-if (-not (Test-Path $UcrtBin)) {
-    Write-Host "DLL dir ausente: $UcrtBin" -ForegroundColor Red
-    exit 2
-}
-
-# 1) Preflight do Ollama (nao bloqueia por padrao, so avisa ou aborta em -StrictOllama)
+# 1) Preflight do Ollama usando OLLAMA_HOST e MODELO_OLLAMA
 $ollamaStatus = "offline"
 try {
-    $tags = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -TimeoutSec 2
+    $tags = Invoke-RestMethod -Uri "$OllamaHost/api/tags" -TimeoutSec 2
     $modelos = @($tags.models | ForEach-Object { $_.name })
-    if ($modelos -contains "llama3.2:3b") {
-        $ollamaStatus = "ok (llama3.2:3b)"
-        Write-Host "Preflight: Ollama OK (llama3.2:3b disponivel)." -ForegroundColor DarkGreen
+    if ($modelos -contains $ModeloOllama) {
+        $ollamaStatus = "ok ($ModeloOllama @ $OllamaHost)"
+        Write-Host "Preflight: Ollama OK ($ModeloOllama em $OllamaHost)." -ForegroundColor DarkGreen
     } else {
-        $ollamaStatus = "online (sem llama3.2:3b)"
-        Write-Host "Aviso: Ollama online, mas 'llama3.2:3b' nao apareceu." -ForegroundColor Yellow
+        $ollamaStatus = "online (sem $ModeloOllama @ $OllamaHost)"
+        Write-Host "Aviso: Ollama online em $OllamaHost, mas '$ModeloOllama' nao apareceu." -ForegroundColor Yellow
     }
 } catch {
-    $ollamaStatus = "offline"
-    Write-Host "Aviso: Ollama nao respondeu em 127.0.0.1:11434." -ForegroundColor Yellow
+    $ollamaStatus = "offline ($OllamaHost)"
+    Write-Host "Aviso: Ollama nao respondeu em $OllamaHost." -ForegroundColor Yellow
     if ($StrictOllama) { exit 3 }
 }
 $env:CROMOS_OLLAMA_STATUS = $ollamaStatus
 
-# 2) Testes de acoes (nao bloqueiam o agente se falharem, apenas registram status)
+# 2) Testes de acoes (não bloqueiam o agente; apenas registram status)
 $testExit = 0
 if (-not $NoTests) {
     Write-Host "==> Rodando testes de acoes (log: $TestLog)" -ForegroundColor Cyan
     $testArgs = @("-X", "utf8", "testes/testar_acoes_cromos.py", "--salvar-json")
     if ($RealTests) { $testArgs += "--real" }
 
-    & $PenvPy @testArgs 2>&1 | Tee-Object -FilePath $TestLog
+    & $PythonExe @testArgs 2>&1 | Tee-Object -FilePath $TestLog
     $testExit = $LASTEXITCODE
     if ($testExit -ne 0) {
         Write-Host "Aviso: testes falharam (exit=$testExit). Subindo agente mesmo assim; use /logs." -ForegroundColor Yellow
@@ -92,6 +144,20 @@ Get-Content -Path '$AgentLog' -Wait -Tail 30 | ForEach-Object {
     Start-Process powershell.exe -ArgumentList "-NoExit", "-EncodedCommand", $encoded | Out-Null
 }
 
-# 4) Entrada oficial do agente
+# 4) Entrada oficial do agente (preserva TTY/cores; grava transcrição sem pipe)
 Write-Host "==> Iniciando CROMOS_ALFA (log: $AgentLog)" -ForegroundColor Green
-& $PenvPy -m cromos_alfa.main 2>&1 | Tee-Object -FilePath $AgentLog
+$transcriptStarted = $false
+try {
+    Start-Transcript -Path $AgentLog -Force | Out-Null
+    $transcriptStarted = $true
+} catch {
+    Write-Host "Aviso: nao foi possivel iniciar transcript em $AgentLog" -ForegroundColor Yellow
+}
+
+try {
+    & $PythonExe -X utf8 -m cromos_alfa.main
+} finally {
+    if ($transcriptStarted) {
+        try { Stop-Transcript | Out-Null } catch {}
+    }
+}

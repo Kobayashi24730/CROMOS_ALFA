@@ -41,7 +41,7 @@ def processar_turno_ia(texto_usuario: str,
 
     texto_limpo = texto_usuario.strip()
     tokens = {t.strip(".,!?").lower() for t in texto_limpo.split()}
-    if tokens & {"sair", "encerrar"} or "echar assistente" in texto_limpo.lower():
+    if tokens & {"sair", "encerrar"} or "fechar assistente" in texto_limpo.lower():
         apresentar_chat(
             "Até logo, CROMOS está encerrando...",
             titulo="CROMOS_ALFA",

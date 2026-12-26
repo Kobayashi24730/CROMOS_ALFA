@@ -13,4 +13,4 @@ data/
 build_py/
 build_teste/
 model/ollama/
-.logs*/
+logs/
