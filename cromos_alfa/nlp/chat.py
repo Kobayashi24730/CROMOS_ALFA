@@ -39,6 +39,11 @@ def _carregar_executor_tipado() -> Optional[Any]:
 executar_acao_tipada = _carregar_executor_tipado()
 
 try:
+    from cromos_alfa.acoes.executor import confirmar_execucao_acao
+except ImportError:
+    confirmar_execucao_acao = None
+
+try:
     from cromos_alfa.nlp.config import MODO_AGENTE as _MODO_AGENTE_CFG  #? type: ignore[attr-defined]
 except ImportError:
     _MODO_AGENTE_CFG = None
@@ -164,7 +169,10 @@ def _extrair_termo_pesquisa(entrada_usuario: str, args: dict[str, Any]) -> str:
 
     return ""
 
-def _criar_adaptador_acao_tipada(acoes_mapa: dict[str, Any]):
+def _criar_adaptador_acao_tipada(
+    acoes_mapa: dict[str, Any],
+    confirmados: Optional[set[str]] = None,
+):
     def _adaptador(gatilho: str, args: dict[str, Any], entrada_usuario: str) -> dict[str, Any]:
         if executar_acao_tipada is None:
             return {
@@ -212,11 +220,12 @@ def _criar_adaptador_acao_tipada(acoes_mapa: dict[str, Any]):
                 flags=re.IGNORECASE,
             )
 
-            requer_confirmacao_db = bool(_ler_meta_acao(meta, "requer_confirmacao", "false").lower() in ("1", "true", "sim", "yes"))
             eh_destrutivo = tipo_acao == "comando_sistema" and bool(_DESTRUTIVO_RE.search(alvo))
-            confirmado_registro = bool(args.get("_confirmado_registro", False))
-            ja_confirmado = confirmado_registro and not (requer_confirmacao_db or eh_destrutivo)
-            
+            #? Só o registro (via `confirmar`) marca um gatilho como confirmado; o modelo não controla isso.
+            confirmado_registro = chave in (confirmados or set())
+            #? Comando destrutivo mantém a confirmação do executor como segunda barreira.
+            ja_confirmado = confirmado_registro and not eh_destrutivo
+
             bruto = executar_acao_tipada(
                 tipo_acao,
                 alvo,
@@ -225,9 +234,6 @@ def _criar_adaptador_acao_tipada(acoes_mapa: dict[str, Any]):
                 gatilho=chave,
                 ja_confirmado=ja_confirmado,
             )
-        except TypeError:
-            #? Fallback caso algum mock/stub de teste ainda use assinatura posicional curta
-            bruto = executar_acao_tipada(chave, args, entrada_usuario)
         except Exception as exc:
             return {"ok": False, "texto": f"Erro ao executar '{chave}': {exc}"}
 
@@ -280,10 +286,13 @@ def _registrar_evento_rt(
     if evento.get("ferramenta") == "resposta_final":
         estado.ultimo_evento_id = evento_id
 
-def _montar_registro_atual(acoes_mapa: dict[str, Any]) -> RegistroFerramentas:
+def _montar_registro_atual(
+    acoes_mapa: dict[str, Any],
+    confirmados: Optional[set[str]] = None,
+) -> RegistroFerramentas:
     return montar_registro(
         acoes_mapa,
-        executar_acao_tipada=_criar_adaptador_acao_tipada(acoes_mapa),
+        executar_acao_tipada=_criar_adaptador_acao_tipada(acoes_mapa, confirmados),
         incluir_editar_nota=True,
     )
 
@@ -293,9 +302,32 @@ def _processar_com_agente(
     sessao_id: Optional[str],
     acoes_mapa: dict[str, dict[str, Any]],
 ) -> str:
-    registro = _montar_registro_atual(acoes_mapa)
+    confirmados: set[str] = set()
+    registro = _montar_registro_atual(acoes_mapa, confirmados)
     gerar_texto = criar_gerador_texto(temperature=0.1)
     notas_disponiveis = titulos_notas()
+
+    def _confirmar(nome: str, args: dict[str, Any], _exige: bool) -> bool:
+        #? Chamado pelo registro antes de executar uma ação que exige confirmação.
+        if confirmar_execucao_acao is None:
+            return False  #? sem confirmador disponível, nega (falha segura)
+
+        gatilho = str(args.get("gatilho") or "").strip().upper() or nome
+        alvo = _ler_meta_acao((acoes_mapa or {}).get(gatilho), "alvo")
+
+        #? O spinner "Pensando..." do main.py embaralha o input(): pausa durante a pergunta.
+        spinner = getattr(estado, "spinner_pensando", None)
+        try:
+            if spinner is not None:
+                spinner.stop()
+            aceitou = bool(confirmar_execucao_acao(gatilho, alvo, "ação exige confirmação"))
+        finally:
+            if spinner is not None:
+                spinner.start()
+
+        if aceitou:
+            confirmados.add(gatilho)
+        return aceitou
 
     def _registrar_evento(evento: dict[str, Any]) -> None:
         if rt is None or not sessao_id:
@@ -313,6 +345,7 @@ def _processar_com_agente(
         registrar_evento=_registrar_evento,
         sessao_id=sessao_id,
         titulos_notas=notas_disponiveis,
+        confirmar=_confirmar,
     )
 
     resposta_ia = _sanitizar_resposta_agente(resultado.resposta, resultado.passos_executados)
@@ -326,7 +359,7 @@ def _processar_com_agente(
 
 def _sanitizar_resposta_agente(texto: str, passos: list[dict[str, Any]] | None = None) -> str:
     limpo = re.sub(
-        r"\[(?:A[ÇC][ÃA]O|ACAO|ABIR)[^\]]*\]",
+        r"\[(?:A[ÇC][ÃA]O|ACAO)[^\]]*\]",
         "",
         texto or "",
         flags=re.IGNORECASE,

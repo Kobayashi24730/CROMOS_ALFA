@@ -50,8 +50,13 @@ def processar_turno_ia(texto_usuario: str,
         )
         return False
 
-    with console.status("[dim bright_white]🧠 Pensando...[/dim bright_white]"):
-        resposta_ia = chat_process(texto_limpo)
+    status = console.status("[dim bright_white]🧠 Pensando...[/dim bright_white]")
+    estado.spinner_pensando = status
+    try:
+        with status:
+            resposta_ia = chat_process(texto_limpo)
+    finally:
+        estado.spinner_pensando = None
 
     usou_agente = bool(getattr(estado, "ultimo_turno_usou_agente", False))
 
