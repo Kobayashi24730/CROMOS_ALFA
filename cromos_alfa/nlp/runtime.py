@@ -3,7 +3,19 @@ from typing import Any, Optional
 from modules.cromos_bridge import CromosRuntime
 from cromos_alfa.nlp import estado
 from cromos_alfa.nlp.config import BASE_DIR, COOLDOWN_RUNTIME_SEG, console
+import os
+import sys
 
+if sys.platform == "win32":
+    for pasta in (
+        os.getenv("CROMOS_UCRT_BIN"),
+        r"C:\msys64\ucrt64\bin",
+    ):
+        if pasta and os.path.isdir(pasta):
+            try:
+                os.add_dll_directory(pasta)
+            except (OSError, AttributeError):
+                pass
 
 def resetar_runtime(limpar_cooldown: bool = True) -> None:
     estado.runtime_instancia = None

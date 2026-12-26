@@ -110,11 +110,34 @@ def _executar_passo(
     return ferramenta, args, res
 
 
+def criar_registrador_evento_final(
+    rt: Any,
+    *,
+    on_evento_final: Optional[Callable[[dict[str, Any], Any], None]] = None,
+) -> Callable[[dict[str, Any]], None]:
+    #? Grava apenas o evento 'resposta_final' via rt.finalizar_resposta.
+    def registrar_evento(evento: dict[str, Any]) -> None:
+        if not isinstance(evento, dict):
+            return
+        if evento.get("ferramenta") != "resposta_final":
+            return
+        entrada = str(evento.get("entrada_usuario") or "")
+        resposta = str(evento.get("resposta_ia") or "")
+        acao_raw = evento.get("acao_disparada")
+        acao = "" if acao_raw is None else str(acao_raw)
+        sucesso = bool(evento.get("sucesso", False))
+
+        retorno_rt = rt.finalizar_resposta(entrada, resposta, acao, sucesso)
+        if on_evento_final is not None:
+            on_evento_final(evento, retorno_rt)
+
+    return registrar_evento
+
 def rodar_laco_agente(
     entrada_usuario: str,
     registro: RegistroFerramentas,
     gerar_texto: GerarTextoCallback,
-    registrar_evento: RegistrarEventoCallback,
+    registrar_evento: Optional[RegistrarEventoCallback] = None,
     sessao_id: Optional[str] = None,
     titulos_notas: Optional[list[str]] = None,
     confirmar: Optional[ConfirmadorCallback] = None,

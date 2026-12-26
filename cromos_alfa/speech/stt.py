@@ -1,9 +1,11 @@
 import array
 import os
 import wave
+from typing import Optional
 import pyaudio
 import whisper
 from rich.console import Console
+
 from cromos_alfa.config.settings import (
     AUDIO_FILE,
     CHANNELS,
@@ -13,9 +15,6 @@ from cromos_alfa.config.settings import (
     SILENCE_LIMIT,
     THRESHOLD,
 )
-from typing import Any, Optional
-from cromos_alfa.agente.laco import rodar_laco_agente
-from modules.resposta import apresentar_chat, entregar_resposta
 
 MAX_WAIT_FOR_SPEECH = 10.0
 _AUDIO_FORMATS = {
@@ -85,7 +84,11 @@ def gravar_audio(arquivo_saida: str = AUDIO_FILE, console: Optional[Console] = N
 
     if not teve_fala or not frames:
         return False
+    
     _status_voz("🛑 CROMOS processando sua fala...", estilo="dim cyan", console=alvo)
+    destino = os.path.dirname(os.path.abspath(arquivo_saida))
+    if destino:
+        os.makedirs(destino, exist_ok=True)
     with wave.open(arquivo_saida, "wb") as wf:   
         wf.setnchannels(CHANNELS)
         wf.setsampwidth(sample_width)
@@ -108,43 +111,3 @@ def transcrever_audio(
     finally:
         if os.path.exists(arquivo_entrada):
             os.remove(arquivo_entrada)
-
-def turno_voz(
-    *,
-    registro,
-    gerar_texto,
-    registrar_evento,
-    sessao_id: Optional[str] = None,
-    sintetizador_audio=None,
-    responder_em_audio: bool = True,
-    modelo_whisper: str = "base",
-    idioma: str = "pt",
-    arquivo_audio: str = AUDIO_FILE,
-    console: Optional[Console] = None,
-) -> Optional[str]:
-    alvo = console or _CONSOLE
-    if not gravar_audio(arquivo_audio):
-        return None
-    
-    texto_usuario = transcrever_audio(arquivo_entrada=arquivo_audio, modelo=modelo_whisper, idioma=idioma)
-    if not texto_usuario:
-        return None
-
-    apresentar_chat(texto_usuario, titulo="Você", usar_painel=False, console=alvo)
-    resultado = rodar_laco_agente(
-        entrada_usuario=texto_usuario,
-        registro=registro,
-        gerar_texto=gerar_texto,
-        registrar_evento=registrar_evento,
-        sessao_id=sessao_id,
-    )
-
-    modo = "ambos" if (responder_em_audio and sintetizador_audio is not None) else "texto"
-    entregar_resposta(
-        resultado.resposta,
-        modo=modo,
-        sintetizador_audio=sintetizador_audio,
-        ok=not resultado.abortado_por_erro,
-        console=alvo,
-    )
-    return texto_usuario

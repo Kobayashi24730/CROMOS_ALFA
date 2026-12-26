@@ -27,7 +27,7 @@ std::vector<AcaoDefinicao> AcoesEngine::listarAtivas() {
     pqxx::work txn(db.getConnection());
     auto res = txn.exec(
         "SELECT id, gatilho, COALESCE(array_to_string(palavras_chave, ','), ''), "
-        "tipo_acao, alvo, requer_confirmacao, permitido_user "
+        "tipo_acao, alvo, requer_confirmacao, COALESCE(permitido_user, TRUE) "
         "FROM acoes "
         "WHERE ativo = TRUE "
         "ORDER BY id ASC"

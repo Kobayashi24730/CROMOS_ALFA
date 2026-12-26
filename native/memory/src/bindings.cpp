@@ -93,7 +93,11 @@ PYBIND11_MODULE(cromos_core, m) {
             py::arg("entrada"),
             py::arg("resposta"),
             py::arg("acao"),
-            py::arg("sucesso")
+            py::arg("sucesso"),
+            py::arg("sessao_id") = py::none(),
+            py::arg("ferramenta") = py::none(),
+            py::arg("argumentos_json") = py::none(),
+            py::arg("resultado_json") = py::none()
         )
         .def(
             "adicionar_feedback",

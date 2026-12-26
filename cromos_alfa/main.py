@@ -1,19 +1,25 @@
 import time
+from typing import Any, Callable, Optional
+
 from rich.console import Console
+
 from cromos_alfa.acoes import chat_process_sys_acao
 from cromos_alfa.layout.estrutura import render_layout_cromos
 from cromos_alfa.nlp.chat import chat_process
 from cromos_alfa.nlp.runtime import obter_runtime
+from modules.resposta import apresentar_chat, entregar_resposta
 
 try:
     from cromos_alfa.speech.stt import gravar_audio, transcrever_audio
 except ImportError as e:
-    print(f"[bold #4cc2ff] Erro {e}...[/bold #4cc2ff]")
     gravar_audio = None
     transcrever_audio = None
+    _ERRO_STT: Optional[ImportError] = e
+else:
+    _ERRO_STT = None
 
-console = Console()
-
+console = Console(highlight=False)
+SINTETIZADOR_AUDIO: Optional[Callable[[str, dict[str, Any]], Any]] = None
 
 def executar_acao(texto_ia: str) -> None:
     if not texto_ia or not texto_ia.strip():
@@ -22,7 +28,10 @@ def executar_acao(texto_ia: str) -> None:
     console.print("-" * 30)
 
 
-def processar_turno_ia(texto_usuario: str) -> bool:
+def processar_turno_ia(texto_usuario: str,
+    *,
+    falar: bool = False,
+) -> bool:
     if not texto_usuario or not texto_usuario.strip():
         console.print("[yellow]❌ Não entendi o que você quis dizer.[/yellow]")
         time.sleep(1)
@@ -34,27 +43,53 @@ def processar_turno_ia(texto_usuario: str) -> bool:
         for list_p in ["sair", "encerrar", "fechar assistente"]
         for palavra in list_p.split()
     ):
-        console.print("[bold #4cc2ff]👋 Até logo, CROMOS está encerrando...[/bold #4cc2ff]")
+        apresentar_chat(
+            "Até logo, CROMOS está encerrando...",
+            titulo="CROMOS_ALFA",
+            console=console,
+            usar_painel=False,
+        )
         return False
 
-    console.print("[dim bright_white]🧠 Pensando...[/dim bright_white]")
-    resposta_ia = chat_process(texto_limpo)
-    console.print(f"[bold #4cc2ff]CROMOS:[/bold #4cc2ff] {resposta_ia}")
+    with console.status("[dim bright_white]🧠 Pensando...[/dim bright_white]"):
+        resposta_ia = chat_process(texto_limpo)
+
+    modo = "ambos" if (falar and SINTETIZADOR_AUDIO is not None) else "texto"
+    entregar_resposta(
+        resposta_ia,
+        modo=modo,
+        sintetizador_audio=SINTETIZADOR_AUDIO,
+        titulo="CROMOS_ALFA",
+        ok=bool(resposta_ia and resposta_ia.strip()),
+        console=console,
+        usar_painel=True,
+    )
     executar_acao(resposta_ia)
     return True
 
 
-def fluxo_voz() -> bool:
+def fluxo_voz(responder_em_audio: bool = True) -> bool:
     if gravar_audio is None or transcrever_audio is None:
-        console.print("[yellow]⚠️ Módulo de voz não disponível neste ambiente.[/yellow]")
+        msg = "⚠️ Módulo de voz não disponível neste ambiente."
+        if _ERRO_STT is not None:
+            msg = f"{msg} ({_ERRO_STT})"
+        console.print(f"[bold #4cc2ff]{msg}[/bold #4cc2ff]")
         return True
     gravar_audio()
     texto_audio = transcrever_audio()
-    return processar_turno_ia(texto_audio)
+    if texto_audio:
+        apresentar_chat(
+            texto_audio,
+            titulo="Você",
+            console=console,
+            usar_painel=False,
+        )
+    return processar_turno_ia(texto_audio, falar=responder_em_audio)
 
 
 def main() -> None:
     render_layout_cromos(obter_runtime())
+    audio_ativo = False
 
     while True:
         try:
@@ -67,8 +102,12 @@ def main() -> None:
             continue
         if entrada == "/cromos":
             render_layout_cromos(obter_runtime())
+        elif entrada == "/audio":
+            audio_ativo = not audio_ativo
+            estado = "ativado" if audio_ativo else "desativado"
+            console.print(f"[bold #4cc2ff]🔊 Áudio de resposta {estado}.[/bold #4cc2ff]")
         elif entrada == "/voz":
-            if not fluxo_voz():
+            if not fluxo_voz(responder_em_audio=True):
                 break
         elif entrada == "/limpar":
             console.clear()
@@ -76,7 +115,7 @@ def main() -> None:
             console.print("Encerrando...")
             break
         else:
-            if not processar_turno_ia(entrada):
+            if not processar_turno_ia(entrada, falar=audio_ativo):
                 break
 
 

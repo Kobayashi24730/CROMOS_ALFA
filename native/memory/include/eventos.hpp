@@ -14,7 +14,11 @@ class EventoRepository {
             const std::string& entrada,
             const std::string& resposta,
             const std::string& acao,
-            bool sucesso
+            bool sucesso,
+            const std::optional<std::string>& sessao_id = std::nullopt,
+            const std::optional<std::string>& ferramenta = std::nullopt,
+            const std::optional<std::string>& argumentos_json = std::nullopt,
+            const std::optional<std::string>& resultado_json = std::nullopt
         );
 
         void adicionarFeedback(

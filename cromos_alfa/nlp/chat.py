@@ -1,10 +1,39 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+from typing import Any, Optional
+
+from cromos_alfa.agente.ferramentas import RegistroFerramentas
+from cromos_alfa.agente.laco import rodar_laco_agente
+from cromos_alfa.agente.notas import titulos_notas
+from cromos_alfa.agente.registro_padrao import montar_registro
 from cromos_alfa.nlp import estado
+from cromos_alfa.nlp.config import console
 from cromos_alfa.nlp.historico import carregar_historico_json, salvar_historico_json
-from cromos_alfa.nlp.llm import consultar_llm
+from cromos_alfa.nlp.llm import consultar_llm, criar_gerador_texto
 from cromos_alfa.nlp.memorias import buscar_memorias_ativas, buscar_memorias_json_fallback
 from cromos_alfa.nlp.mensagens import montar_mensagens
 from cromos_alfa.nlp.runtime import mapa_acoes_db, obter_runtime, obter_sessao_id
-from cromos_alfa.nlp.config import console
+
+try:
+    from cromos_alfa.acoes import executar_acao_tipada  #? type: ignore[attr-defined]
+except ImportError:
+    executar_acao_tipada = None
+
+try:
+    from cromos_alfa.nlp.config import MODO_AGENTE as _MODO_AGENTE_CFG  #? type: ignore[attr-defined]
+except ImportError:
+    _MODO_AGENTE_CFG = None
+
+def _resolver_modo_agente() -> bool:
+    if isinstance(_MODO_AGENTE_CFG, bool):
+        return _MODO_AGENTE_CFG
+    env_val = os.getenv("MODO_AGENTE", "1").strip().lower()
+    return env_val not in ("0", "false", "nao", "não", "off")
+
+MODO_AGENTE: bool = _resolver_modo_agente()
 
 if not estado.historico_sessao:
     estado.historico_sessao = carregar_historico_json()
@@ -12,7 +41,149 @@ if not estado.historico_sessao:
 #? Alias para compatibilidade com quem importar `historico` de chat.py
 historico = estado.historico_sessao
 
+_VERBOS_IMPERATIVOS = (
+    "abre", "abrir", "fecha", "fechar", "pesquisa", "pesquisar", "busca", "buscar",
+    "toca", "tocar", "pausa", "pausar", "executa", "executar", "roda", "rodar",
+    "cria", "criar", "salva", "salvar", "edita", "editar", "altera", "alterar",
+    "anota", "anotar", "escreve", "escrever", "lê", "ler", "apaga", "apagar",
+    "remove", "remover", "lista", "listar", "manda", "mandar", "envia", "enviar",
+    "ativa", "ativar", "desativa", "desativar", "mostra", "mostrar",
+)
+_ALVOS_COMANDO = (
+    "nota", "notas", "youtube", "spotify", "chrome", "navegador", "arquivo",
+    "pasta", "janela", "volume", "música", "musica", "alarme", "lembrete",
+)
 
+def parece_comando_imperativo(texto: str) -> bool:
+    #? Heurística barata para evitar rodar o planejador em perguntas comuns.
+    limpo = (texto or "").strip().lower()
+    if not limpo:
+        return False
+
+    #? Perguntas diretas raramente são comandos de execução local
+    if limpo.endswith("?") and not any(v in limpo.split()[:3] for v in _VERBOS_IMPERATIVOS):
+        return False
+
+    tokens = re.findall(r"[a-zà-ú0-9_-]+", limpo)
+    if not tokens:
+        return False
+
+    if tokens[0] in _VERBOS_IMPERATIVOS:
+        return True
+
+    #? Cadeias curtas tipo "youtube gatinhos" ou "nota compras"
+    if len(tokens) <= 4 and any(t in _ALVOS_COMANDO for t in tokens):
+        return True
+
+    #? Cláusulas encadeadas com verbo de ação ("e pesquisa", "depois salva")
+    return any(
+        re.search(rf"\b(?:e|depois|em seguida|,)\s+{re.escape(verbo)}\b", limpo)
+        for verbo in _VERBOS_IMPERATIVOS
+    )
+
+def _fallback_acao_tipada(gatilho: str, args: dict[str, Any], entrada_usuario: str) -> dict[str, Any]:
+    if executar_acao_tipada is not None:
+        return executar_acao_tipada(gatilho, args, entrada_usuario)
+    return {
+        "ok": False,
+        "texto": f"Executor tipado indisponível para o gatilho '{gatilho}'.",
+    }
+
+def _registrar_evento_rt(
+    rt: Any,
+    sessao_id: Optional[str],
+    evento: dict[str, Any],
+) -> None:
+    if rt is None:
+        return 
+    entrada = str(evento.get("entrada_usuario") or "")
+    resposta = str(evento.get("resposta_ia") or "")
+    acao_raw = evento.get("acao_disparada")
+    acao = "" if acao_raw is None else str(acao_raw)
+    sucesso = bool(evento.get("sucesso", False))
+    ferramenta = evento.get("ferramenta")
+
+    args_obj = evento.get("argumentos_json")
+    res_obj = evento.get("resultado_json")
+    args_json = json.dumps(args_obj, ensure_ascii=False) if args_obj is not None else None
+    res_json = json.dumps(res_obj, ensure_ascii=False) if res_obj is not None else None
+
+    try:
+        evento_id = rt.finalizar_resposta(
+            sessao_id=sessao_id,
+            entrada_usuario=entrada,
+            resposta_ia=resposta,
+            acao_disparada=acao,
+            sucesso=sucesso,
+            ferramenta=ferramenta,
+            argumentos_json=args_json,
+            resultado_json=res_json,
+        )
+    except TypeError:
+        #? Compatibilidade temporária antes de recompilar o cromos_core
+        if ferramenta != "resposta_final":
+            return
+        evento_id = rt.finalizar_resposta(
+            sessao_id=sessao_id,
+            entrada_usuario=entrada,
+            resposta_ia=resposta,
+            acao_disparada=acao,
+            sucesso=sucesso,
+        )
+
+    if evento.get("ferramenta") == "resposta_final":
+        estado.ultimo_evento_id = evento_id
+
+def _montar_registro_atual(acoes_mapa: dict[str, dict[str, Any]]) -> RegistroFerramentas:
+    return montar_registro(
+        acoes_mapa,
+        executar_acao_tipada=_fallback_acao_tipada,
+        incluir_editar_nota=True,
+    )
+
+def _processar_com_agente(
+    texto_limpo: str,
+    rt: Any,
+    sessao_id: Optional[str],
+    acoes_mapa: dict[str, dict[str, Any]],
+) -> str:
+    registro = _montar_registro_atual(acoes_mapa)
+    gerar_texto = criar_gerador_texto(temperature=0.1)
+    notas_disponiveis = titulos_notas()
+
+    def _registrar_evento(evento: dict[str, Any]) -> None:
+        if rt is None or not sessao_id:
+            return
+        
+        try:
+            _registrar_evento(rt, sessao_id, evento)
+        except Exception as exc:
+            console.print(f"[yellow]⚠️ Falha ao registrar evento do agente: {exc}[/yellow]")
+
+    if MODO_AGENTE and parece_comando_imperativo(texto_limpo):
+        try:
+            return _processar_com_agente(texto_limpo, rt, sessao_id, acoes_mapa)
+        except Exception as exc:
+            console.print(f"[yellow]⚠️ Falha no laço do agente, usando chat direto: {exc!r}[/yellow]")
+
+    resultado = rodar_laco_agente(
+        entrada_usuario=texto_limpo,
+        registro=registro,
+        gerar_texto=gerar_texto,
+        registrar_evento=_registrar_evento,
+        sessao_id=sessao_id,
+        titulos_notas=notas_disponiveis,
+    )
+
+    resposta_ia = resultado.resposta.strip()
+    estado.historico_sessao.append({"role": "user", "content": texto_limpo})
+    estado.historico_sessao.append({"role": "assistant", "content": resposta_ia})
+
+    if not (rt is not None and sessao_id):
+        salvar_historico_json(estado.historico_sessao)
+
+    return resposta_ia
+    
 def chat_process(texto_usuario: str) -> str:
     texto_limpo = texto_usuario.strip()
     if not texto_limpo:
@@ -21,9 +192,16 @@ def chat_process(texto_usuario: str) -> str:
     estado.ultima_entrada_usuario = texto_limpo
     rt = obter_runtime()
     sessao_id = obter_sessao_id(rt)
+    acoes_mapa = mapa_acoes_db(rt)
+
+    if MODO_AGENTE and parece_comando_imperativo(texto_limpo):
+        try:
+            return _processar_com_agente(texto_limpo, rt, sessao_id, acoes_mapa)
+        except Exception as exc:
+            console.print(f"[yellow]⚠️ Falha no laço do agente, usando chat direto: {exc}[/yellow]")
+
     memorias: list[str] = []
     match_acao = None
-    acoes_mapa = mapa_acoes_db(rt)
     ja_salvou_user_no_db = False
 
     if rt is not None and sessao_id:
