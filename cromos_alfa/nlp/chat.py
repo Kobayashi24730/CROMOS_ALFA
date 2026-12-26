@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import re
@@ -17,21 +18,38 @@ from cromos_alfa.nlp.memorias import buscar_memorias_ativas, buscar_memorias_jso
 from cromos_alfa.nlp.mensagens import montar_mensagens
 from cromos_alfa.nlp.runtime import mapa_acoes_db, obter_runtime, obter_sessao_id
 
-try:
-    from cromos_alfa.acoes import executar_acao_tipada  #? type: ignore[attr-defined]
-except ImportError:
-    executar_acao_tipada = None
+
+def _carregar_executor_tipado() -> Optional[Any]:
+    for modulo_nome in (
+        "cromos_alfa.nlp.executor",
+        "cromos_alfa.acoes.executor",
+        "cromos_alfa.acoes",
+        "modules.executor",
+    ):
+        try:
+            mod = importlib.import_module(modulo_nome)
+            fn = getattr(mod, "executar_acao_tipada", None)
+            if callable(fn):
+                return fn
+        except ImportError:
+            continue
+    return None
+
+
+executar_acao_tipada = _carregar_executor_tipado()
 
 try:
     from cromos_alfa.nlp.config import MODO_AGENTE as _MODO_AGENTE_CFG  #? type: ignore[attr-defined]
 except ImportError:
     _MODO_AGENTE_CFG = None
 
+
 def _resolver_modo_agente() -> bool:
     if isinstance(_MODO_AGENTE_CFG, bool):
         return _MODO_AGENTE_CFG
     env_val = os.getenv("MODO_AGENTE", "1").strip().lower()
     return env_val not in ("0", "false", "nao", "não", "off")
+
 
 MODO_AGENTE: bool = _resolver_modo_agente()
 
@@ -81,13 +99,83 @@ def parece_comando_imperativo(texto: str) -> bool:
         for verbo in _VERBOS_IMPERATIVOS
     )
 
-def _fallback_acao_tipada(gatilho: str, args: dict[str, Any], entrada_usuario: str) -> dict[str, Any]:
-    if executar_acao_tipada is not None:
-        return executar_acao_tipada(gatilho, args, entrada_usuario)
-    return {
-        "ok": False,
-        "texto": f"Executor tipado indisponível para o gatilho '{gatilho}'.",
-    }
+def _ler_meta_acao(meta: Any, chave: str, padrao: str = "") -> str:
+    if meta is None:
+        return padrao
+    if isinstance(meta, dict):
+        valor = meta.get(chave, padrao)
+    else:
+        valor = getattr(meta, chave, padrao)
+    return "" if valor is None else str(valor)
+
+def _adaptar_retorno_executor(bruto: Any, gatilho: str) -> dict[str, Any]:
+    if bruto is None:
+        return {"ok": False, "texto": f"Falha sem detalhe ao executar '{gatilho}'."}
+
+    if isinstance(bruto, dict):
+        ok = bool(bruto.get("Ok", False))
+        texto = str(bruto.get(texto) or bruto.get("mensagem") or "").strip()
+        if not texto:
+            texto = "OK" if ok else f"Falha sem detalhe ao executar '{gatilho}'."
+        return {"ok": ok, "texto": texto}
+
+    texto = str(bruto).strip()
+    lower = texto.lower()
+
+    if lower.startswith("cancelado"):
+        return {"ok": False, "texto": texto}
+    if lower.startswith("erro:") or lower.startswith("erro ") or lower.startswith("falha"):
+        return {"ok": False, "texto": texto}
+    if lower.startswith("ok"):
+        limpo = texto[3:].strip() or "OK"
+        return {"ok": True, "texto": limpo}
+    if not texto:
+        return {"ok": False, "texto": f"Falha sem detalhe ao executar '{gatilho}'."}
+    return {"ok": True, "texto": texto}
+
+def _criar_adaptador_acao_tipada(acoes_mapa: dict[str, Any]):
+    def _adaptador(gatilho: str, args: dict[str, Any], entrada_usuario: str) -> dict[str, Any]:
+        if executar_acao_tipada is None:
+            return {
+                "ok": False,
+                "texto": f"Executor tipado indisponível para o gatilho '{gatilho}'.",
+            }
+
+        chave = (gatilho or "").strip().upper()
+        meta = (acoes_mapa or {}).get(chave)
+        if meta is None:
+            for k, v in (acoes_mapa or {}).items():
+                if str(k).strip().upper() == chave:
+                    meta = v
+                    break
+
+        tipo_acao = _ler_meta_acao(meta, "tipo_acao")
+        alvo = _ler_meta_acao(meta, "alvo")
+        if not tipo_acao:
+            tipo_acao = str(args.get("tipo_acao") or chave).strip().lower()
+        if not alvo:
+            alvo = str(args.get("alvo") or args.get("termo") or args.get("query") or "").strip()
+
+        texto_ia = str(args.get("texto_ia") or args.get("termo") or entrada_usuario).strip()
+
+        try:
+            bruto = executar_acao_tipada(
+                tipo_acao,
+                alvo,
+                texto_ia,
+                entrada_usuario,
+                gatilho=chave,
+                ja_confirmado=True,
+            )
+        except TypeError:
+            #? Fallback caso algum mock/stub de teste ainda use assinatura posicional curta
+            bruto = executar_acao_tipada(chave, args, entrada_usuario)
+        except Exception as exc:
+            return {"ok": False, "texto": f"Erro ao executar '{chave}': {exc}"}
+
+        return _adaptar_retorno_executor(bruto, chave)
+
+    return _adaptador
 
 def _registrar_evento_rt(
     rt: Any,
@@ -134,10 +222,10 @@ def _registrar_evento_rt(
     if evento.get("ferramenta") == "resposta_final":
         estado.ultimo_evento_id = evento_id
 
-def _montar_registro_atual(acoes_mapa: dict[str, dict[str, Any]]) -> RegistroFerramentas:
+def _montar_registro_atual(acoes_mapa: dict[str, Any]) -> RegistroFerramentas:
     return montar_registro(
         acoes_mapa,
-        executar_acao_tipada=_fallback_acao_tipada,
+        executar_acao_tipada=_criar_adaptador_acao_tipada(acoes_mapa),
         incluir_editar_nota=True,
     )
 
@@ -156,15 +244,9 @@ def _processar_com_agente(
             return
         
         try:
-            _registrar_evento(rt, sessao_id, evento)
+            _registrar_evento_rt(rt, sessao_id, evento)
         except Exception as exc:
             console.print(f"[yellow]⚠️ Falha ao registrar evento do agente: {exc}[/yellow]")
-
-    if MODO_AGENTE and parece_comando_imperativo(texto_limpo):
-        try:
-            return _processar_com_agente(texto_limpo, rt, sessao_id, acoes_mapa)
-        except Exception as exc:
-            console.print(f"[yellow]⚠️ Falha no laço do agente, usando chat direto: {exc!r}[/yellow]")
 
     resultado = rodar_laco_agente(
         entrada_usuario=texto_limpo,
@@ -187,16 +269,19 @@ def _processar_com_agente(
 def chat_process(texto_usuario: str) -> str:
     texto_limpo = texto_usuario.strip()
     if not texto_limpo:
+        estado.ultimo_turno_usou_agente = False
         return ""
 
     estado.ultima_entrada_usuario = texto_limpo
+    estado.ultimo_turno_usou_agente = False
     rt = obter_runtime()
     sessao_id = obter_sessao_id(rt)
     acoes_mapa = mapa_acoes_db(rt)
 
     if MODO_AGENTE and parece_comando_imperativo(texto_limpo):
         try:
-            return _processar_com_agente(texto_limpo, rt, sessao_id, acoes_mapa)
+            resposta = _processar_com_agente(texto_limpo, rt, sessao_id, acoes_mapa)
+            estado.ultimo_turno_usou_agente = True
         except Exception as exc:
             console.print(f"[yellow]⚠️ Falha no laço do agente, usando chat direto: {exc}[/yellow]")
 

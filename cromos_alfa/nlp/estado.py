@@ -12,3 +12,4 @@ ultima_entrada_usuario: str = ""
 runtime_falhou_em: Optional[float] = None
 tentativa_runtime_feita: bool = False
 historico_sessao: list[dict[str, str]] = []
+ultimo_turno_usou_agente: bool = False

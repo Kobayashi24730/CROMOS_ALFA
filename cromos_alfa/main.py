@@ -54,6 +54,8 @@ def processar_turno_ia(texto_usuario: str,
     with console.status("[dim bright_white]🧠 Pensando...[/dim bright_white]"):
         resposta_ia = chat_process(texto_limpo)
 
+    usou_agente = bool(getattr(estado, "ultimo_turno_usou_agente", False))
+
     modo = "ambos" if (falar and SINTETIZADOR_AUDIO is not None) else "texto"
     entregar_resposta(
         resposta_ia,
@@ -64,7 +66,10 @@ def processar_turno_ia(texto_usuario: str,
         console=console,
         usar_painel=True,
     )
-    executar_acao(resposta_ia)
+    if not usou_agente:
+        executar_acao(resposta_ia)
+    else:
+        console.print("-" * 30)
     return True
 
 

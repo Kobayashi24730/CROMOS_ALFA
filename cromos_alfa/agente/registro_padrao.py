@@ -14,15 +14,33 @@ from cromos_alfa.agente.notas import specs_notas
 
 ExecutarAcaoTipadaCallback = Callable[[str, dict[str, Any], str], Any]
 
+_AUSENTE = object()
+
 
 def _normalizar_gatilho(nome: Any) -> str:
     return str(nome or "").strip().upper()
 
-def _extrair_flag_bool(meta: Mapping[str, Any], *chaves: str, padrao: bool = False) -> bool:
-    for chave in chaves:
-        if chave in meta and meta[chave] is not None:
-            return bool(meta[chave])
+def _ler_campo(meta: Any, chave: str, padrao: Any = _AUSENTE) -> Any:
+    if meta is None:
+        return padrao
 
+    if isinstance(meta, Mapping):
+        if chave in meta:
+            return meta[chave]
+        
+        return padrao
+
+    valor = getattr(meta, chave, _AUSENTE)
+    if valor is not _AUSENTE:
+        return valor
+
+    return padrao
+
+def _extrair_flag_bool(meta: Any, *chaves: str, padrao: bool = False) -> bool:
+    for chave in chaves:
+        valor = _ler_campo(meta, chave, _AUSENTE)
+        if valor is not _AUSENTE and valor is not None:
+            return bool(valor)
     return padrao
 
 def _criar_handler_executar_acao(
@@ -79,10 +97,10 @@ def montar_registro(
         registro.registrar(spec_editar_nota)
 
     for chave_raw, meta in (acoes_mapa or {}).items():
-        if not isinstance(meta, Mapping):
+        if meta is None:
             continue
 
-        gatilho = _normalizar_gatilho(meta.get("gatilho") or chave_raw)
+        gatilho = _normalizar_gatilho(_ler_campo(meta, "gatilho", "") or chave_raw)
         if not gatilho:
             continue
 
