@@ -5,7 +5,7 @@ import json
 import os
 import re
 from typing import Any, Optional
-
+from urllib.parse import quote_plus
 from cromos_alfa.agente.ferramentas import RegistroFerramentas
 from cromos_alfa.agente.laco import rodar_laco_agente
 from cromos_alfa.agente.notas import titulos_notas
@@ -183,7 +183,8 @@ def _criar_adaptador_acao_tipada(acoes_mapa: dict[str, Any]):
                     "ok": False,
                     "texto": f"Termo de busca ausente para '{chave}'.",
                 }
-            alvo = re.sub(r"\{termo\}", termo, alvo, flags=re.IGNORECASE)
+            termo_encoded = quote_plus(termo)
+            alvo = re.sub(r"\{termo\}", termo_encoded, alvo, flags=re.IGNORECASE)
 
         texto_ia = (termo or str(args.get("texto_ia") or args.get("termo") or entrada_usuario).strip())
 

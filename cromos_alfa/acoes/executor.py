@@ -3,9 +3,17 @@ import re
 import shlex
 import subprocess
 import webbrowser
-from cromos_alfa.acoes.busca import deve_resolver_busca, extrair_termo_busca, resolver_url_busca
+from typing import Any
+from urllib.parse import quote_plus
+
+from cromos_alfa.acoes.busca import (
+    deve_resolver_busca,
+    extrair_termo_busca,
+    resolver_url_busca,
+)
 from cromos_alfa.nlp.config import console
 
+_PLACEHOLDER_RE = re.compile(r"\{[a-zA-Z0-9_]+\}")
 
 def confirmar_execucao_acao(nome: str, alvo: str, motivo: str) -> bool:
     console.print(f"[yellow]⚠️ Confirmação necessária para '{nome}' ({motivo}): {alvo}[/yellow]")
@@ -20,6 +28,28 @@ def confirmar_execucao_acao(nome: str, alvo: str, motivo: str) -> bool:
         return False
     return True
 
+def _url_tem_query_vazia(url: str) -> bool:
+    if _PLACEHOLDER_RE.search(url):
+        return True
+    if re.search(r"(?:[?&](?:q|query|search_query|k|text))=($|&)", url, flags=re.IGNORECASE):
+        return True
+    return False
+
+def _extrair_termo_local(texto_ia: str, entrada_usuario: str) -> str:
+    for base in (entrada_usuario or "", texto_ia or ""):
+        limpo = base.strip()
+        if not limpo:
+            continue
+        m = re.search(
+            r"\b(?:pesquisa(?:r)?|busca(?:r)?|procura(?:r)?)\s+(?:no\s+youtube\s+)?(?:por\s+)?(.+)$",
+            limpo,
+            flags=re.IGNORECASE,
+        )
+        if m:
+            termo = m.group(1).strip().strip('"').strip("'")
+            if termo.lower() not in {"", "{termo}", "termo", "none", "null"}:
+                return termo
+    return ""
 
 def executar_acao_tipada(
     tipo_acao: str,
@@ -31,20 +61,30 @@ def executar_acao_tipada(
 ) -> None:
     tipo = (tipo_acao or "").strip().lower()
     alvo_limpo = (alvo or "").strip()
-    if not alvo_limpo:
-        console.print("[yellow]⚠️ Ação sem alvo configurado.[/yellow]")
-        return
 
-    if tipo == "abrir_url":
+    if not alvo_limpo and tipo in {"abrir_url", "pesquisar", "navegar"}:
+        return {"ok": False, "texto": "alvo vazio para acao web"}
+
+    if tipo in {"abrir_url", "pesquisar", "navegar"}:
         url = alvo_limpo
         if deve_resolver_busca(gatilho, alvo_limpo):
-            termo = extrair_termo_busca(texto_ia, entrada_usuario)
+            termo = (extrair_termo_busca(texto_ia, entrada_usuario) or "").strip()
+            if not termo or termo.lower() in {"{termo}", "termo", "none", "null"}:
+                termo = _extrair_termo_local(texto_ia, entrada_usuario)
+            if not termo:
+                return {"ok": False, "texto": f"termo de busca ausente para '{gatilho or tipo}'"}
             url = resolver_url_busca(alvo_limpo, termo, gatilho=gatilho)
+            if _PLACEHOLDER_RE.search(url):
+                url = _PLACEHOLDER_RE.sub(quote_plus(termo), url)
         if not url.startswith(("http://", "https://")):
             url = f"https://{url}"
+
+        if _url_tem_query_vazia(url):
+            return {"ok": False, "texto": f"URL de busca incompleta: {url}"}
+        
         console.print(f"[bold #4cc2ff]🌐 Abrindo URL:[/bold #4cc2ff] {url}")
         webbrowser.open(url)
-        return
+        return {"ok": True, "texto": f"URL aberta: {url}"}
 
     if tipo == "exec_app":
         console.print(f"[bold #4cc2ff]🪟 Abrindo app:[/bold #4cc2ff] {alvo_limpo}")
