@@ -88,15 +88,34 @@ def _executar_passo(
     #? Caso 1: passo via gatilho explícito
     if gatilho:
         gatilho_norm = _normalizar_gatilho(gatilho)
-        gatilho_resolvido = mapa_gatilhos.get(gatilho_norm, gatilho.upper())
-        args_gatilho = {k: v for k, v in args.items() if k != "gatilho"}
+        gatilho_resolvido = mapa_gatilhos.get(gatilho_norm)
+        if gatilho_resolvido is None:
+            return (
+                "passo_invalido", args,
+                {"ok": False, "texto": (
+                        f"Gatilho não autorizado ou inexistente: "
+                        f"{gatilho}"
+                    ),
+                },
+            )
+
+        args_gatilho = {
+            k: v for k, v in args.items()
+            if k != "gatilho"
+        }
+
         res = registro.executar_gatilho(
             gatilho=gatilho_resolvido,
             args=args_gatilho,
             entrada_usuario=entrada_usuario,
             confirmar=confirmar,
         )
-        args_log = {"gatilho": gatilho_resolvido, **args_gatilho}
+
+        args_log = {
+            "gatilho": gatilho_resolvido,
+            **args_gatilho
+        }
+
         return "executar_acao", args_log, res
 
     #? Caso 2: modelo colocou o nome do gatilho no campo `ferramenta`

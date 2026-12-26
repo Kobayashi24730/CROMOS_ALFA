@@ -67,15 +67,30 @@ def executar_acao_tipada(
 
     if tipo in {"abrir_url", "pesquisar", "navegar"}:
         url = alvo_limpo
+
         if deve_resolver_busca(gatilho, alvo_limpo):
-            termo = (extrair_termo_busca(texto_ia, entrada_usuario) or "").strip()
+            #? Prioriza o termo já extraído pelo adaptador do chat.py.
+            termo_direto = (texto_ia or "").strip().strip('"').strip("'")
+
+            if termo_direto and termo_direto.lower() not in {
+                "{termo}", "termo", "none", "null"
+            }:
+                termo = termo_direto
+            else:
+                termo = (extrair_termo_busca(texto_ia, entrada_usuario) or "").strip()
+
             if not termo or termo.lower() in {"{termo}", "termo", "none", "null"}:
                 termo = _extrair_termo_local(texto_ia, entrada_usuario)
+
+            #? Remove indicação da plataforma caso ainda esteja presente.
+            termo = re.sub(r"\s+(?:no|na)\s+youtube\s*$","",termo,flags=re.IGNORECASE).strip()
             if not termo:
                 return {"ok": False, "texto": f"termo de busca ausente para '{gatilho or tipo}'"}
+            
             url = resolver_url_busca(alvo_limpo, termo, gatilho=gatilho)
             if _PLACEHOLDER_RE.search(url):
                 url = _PLACEHOLDER_RE.sub(quote_plus(termo), url)
+
         if not url.startswith(("http://", "https://")):
             url = f"https://{url}"
 

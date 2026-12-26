@@ -134,19 +134,34 @@ def _adaptar_retorno_executor(bruto: Any, gatilho: str) -> dict[str, Any]:
     return {"ok": True, "texto": texto}
 
 def _extrair_termo_pesquisa(entrada_usuario: str, args: dict[str, Any]) -> str:
+    def limpar_termo(valor: str) -> str:
+        termo = valor.strip().strip('"').strip("'")
+
+        #? Remove a indicação da plataforma no final da frase.
+        termo = re.sub(
+            r"\s+(?:no|na)\s+youtube\s*$",
+            "",
+            termo,
+            flags=re.IGNORECASE,
+        )
+
+        return termo.strip()
+
     for chave in ("termo", "query", "busca", "texto_ia", "alvo"):
         val = str(args.get(chave) or "").strip()
+
         if val and val.lower() not in ("{termo}", "termo", "none", "null"):
-            return val
+            return limpar_termo(val)
 
     m = re.search(
         r"\b(?:pesquisa(?:r)?|busca(?:r)?|procura(?:r)?)\s+(?:por\s+)?(.+)$",
         (entrada_usuario or "").strip(),
-        flags=re.IGNORECASE
+        flags=re.IGNORECASE,
     )
 
     if m:
-        return m.group(1).strip().strip('"').strip("'")
+        return limpar_termo(m.group(1))
+
     return ""
 
 def _criar_adaptador_acao_tipada(acoes_mapa: dict[str, Any]):
@@ -176,6 +191,12 @@ def _criar_adaptador_acao_tipada(acoes_mapa: dict[str, Any]):
             "{termo}" in alvo.lower()
         )
         termo = _extrair_termo_pesquisa(entrada_usuario, args) if eh_pesquisa else ""
+        print("\n========== DEBUG PESQUISA ==========")
+        print("ENTRADA:", repr(entrada_usuario))
+        print("ARGS:", repr(args))
+        print("TERMO EXTRAÍDO:", repr(termo))
+        print("ALVO ORIGINAL:", repr(alvo))
+        print("===================================")
 
         if "{termo}" in alvo.lower():
             if not termo:
@@ -183,8 +204,8 @@ def _criar_adaptador_acao_tipada(acoes_mapa: dict[str, Any]):
                     "ok": False,
                     "texto": f"Termo de busca ausente para '{chave}'.",
                 }
-            termo_encoded = quote_plus(termo)
-            alvo = re.sub(r"\{termo\}", termo_encoded, alvo, flags=re.IGNORECASE)
+            termo_codificado = quote_plus(termo)
+            alvo = alvo.replace("{termo}", termo_codificado)
 
         texto_ia = (termo or str(args.get("texto_ia") or args.get("termo") or entrada_usuario).strip())
 
@@ -319,49 +340,74 @@ def _sanitizar_resposta_agente(texto: str, passos: list[dict[str, Any]] | None =
 
     return ""
     
+
 def chat_process(texto_usuario: str) -> str:
     texto_limpo = texto_usuario.strip()
+
     if not texto_limpo:
         estado.ultimo_turno_usou_agente = False
         return ""
 
     estado.ultima_entrada_usuario = texto_limpo
     estado.ultimo_turno_usou_agente = False
+
     rt = obter_runtime()
     sessao_id = obter_sessao_id(rt)
     acoes_mapa = mapa_acoes_db(rt)
 
-    if MODO_AGENTE and parece_comando_imperativo(texto_limpo):
-        try:
-            resposta = _processar_com_agente(texto_limpo, rt, sessao_id, acoes_mapa)
-            estado.ultimo_turno_usou_agente = True
-            return _sanitizar_resposta_agente(resposta)
-        except Exception as exc:
-            console.print(f"[yellow]⚠️ Falha no laço do agente, usando chat direto: {exc}[/yellow]")
-
+    #? 1. Registra a mensagem do usuário antes de qualquer processamento.
     memorias: list[str] = []
     match_acao = None
     ja_salvou_user_no_db = False
 
     if rt is not None and sessao_id:
         try:
-            ctx = rt.processar_entrada(sessao_id=sessao_id, entrada_usuario=texto_limpo)
+            ctx = rt.processar_entrada(
+                sessao_id=sessao_id,
+                entrada_usuario=texto_limpo,
+            )
             ja_salvou_user_no_db = True
+
             memorias = [
                 m.conteudo.strip()
                 for m in ctx.get("memorias", [])
                 if getattr(m, "conteudo", "").strip()
             ][:15]
+
             if not memorias:
                 memorias = buscar_memorias_json_fallback()
+
             match_acao = ctx.get("match_acao")
+
         except Exception as e:
-            console.print(f"[yellow]⚠️ Falha em processar_entrada, usando fallback: {e}[/yellow]")
+            console.print(
+                f"[yellow]⚠️ Falha em processar_entrada, usando fallback: {e}[/yellow]"
+            )
             memorias = buscar_memorias_ativas(None)
     else:
         memorias = buscar_memorias_ativas(None)
 
     estado.ultimo_match_acao = match_acao
+
+    #? 2. Executa o agente somente depois de registrar a entrada.
+    if MODO_AGENTE and parece_comando_imperativo(texto_limpo):
+        try:
+            resposta = _processar_com_agente(
+                texto_limpo,
+                rt,
+                sessao_id,
+                acoes_mapa,
+            )
+
+            estado.ultimo_turno_usou_agente = True
+            return _sanitizar_resposta_agente(resposta)
+
+        except Exception as exc:
+            console.print(
+                f"[yellow]⚠️ Falha no laço do agente, usando chat direto: {exc}[/yellow]"
+            )
+
+    #? 3. Caminho normal do chat.
     mensagens_envio = montar_mensagens(
         texto_limpo,
         memorias,
@@ -374,17 +420,26 @@ def chat_process(texto_usuario: str) -> str:
 
     try:
         resposta_ia = consultar_llm(mensagens_envio)
-        estado.historico_sessao.append({"role": "user", "content": texto_limpo})
-        estado.historico_sessao.append({"role": "assistant", "content": resposta_ia})
+
+        estado.historico_sessao.append(
+            {"role": "user", "content": texto_limpo}
+        )
+        estado.historico_sessao.append(
+            {"role": "assistant", "content": resposta_ia}
+        )
 
         acao_disparada = (
             match_acao.acao.gatilho
-            if match_acao is not None and getattr(match_acao, "acao", None) is not None
-            and getattr(match_acao, "permitida_para_role", False)
+            if (
+                match_acao is not None
+                and getattr(match_acao, "acao", None) is not None
+                and getattr(match_acao, "permitida_para_role", False)
+            )
             else "Nenhuma"
         )
 
         salvou_no_banco = False
+
         if rt is not None and sessao_id:
             try:
                 estado.ultimo_evento_id = rt.finalizar_resposta(
@@ -395,24 +450,34 @@ def chat_process(texto_usuario: str) -> str:
                     sucesso=True,
                 )
                 salvou_no_banco = True
+
             except Exception as e:
-                console.print(f"[yellow]⚠️ Falha ao finalizar resposta no banco: {e}[/yellow]")
+                console.print(
+                    f"[yellow]⚠️ Falha ao finalizar resposta no banco: {e}[/yellow]"
+                )
 
         if not salvou_no_banco:
             salvar_historico_json(estado.historico_sessao)
 
         return resposta_ia
+
     except Exception as e:
         msg_erro = f"Erro ao connectar {e}"
+
         if rt is not None and sessao_id:
             try:
                 estado.ultimo_evento_id = rt.finalizar_resposta(
                     sessao_id=sessao_id,
                     entrada_usuario=texto_limpo,
                     resposta_ia=msg_erro,
-                    acao_disparada=match_acao.acao.gatilho if match_acao else "nenhuma",
+                    acao_disparada=(
+                        match_acao.acao.gatilho
+                        if match_acao and getattr(match_acao, "acao", None)
+                        else "nenhuma"
+                    ),
                     sucesso=False,
                 )
             except Exception:
                 pass
+
         return msg_erro
