@@ -71,34 +71,6 @@ def _emitir_evento(
 def _normalizar_gatilho(nome: str) -> str:
     return re.sub(r"\s+", " ", nome.replace("_", " ")).strip().upper()
 
-def _resolver_gatilho_candidato(
-    candidato_norm: str,
-    mapa_gatilhos: dict[str, str],
-) -> Optional[str]:
-    #? Correspondência exata primeiro (comportamento atual).
-    if candidato_norm in mapa_gatilhos:
-        return mapa_gatilhos[candidato_norm]
-
-    cand = candidato_norm.split()
-    if not cand:
-        return None
-
-    #? Tolerância por prefixo de tokens para variações típicas do planejador
-    #? (ex.: "PESQUISAR_NO_YOUTUBE_COM_TERMO" -> "PESQUISAR_NO_YOUTUBE").
-    #? Só vale relação de prefixo; gatilho inventado sem prefixo conhecido
-    #? (ex.: "ABRIR_YOUTUBE_RESULTADO") continua inválido.
-    melhor: Optional[str] = None
-    melhor_len = 0
-    for norm, raw in mapa_gatilhos.items():
-        known = norm.split()
-        if len(cand) > len(known) and cand[:len(known)] == known:
-            if len(known) > melhor_len:
-                melhor, melhor_len = raw, len(known)
-        elif len(known) > len(cand) >= 2 and known[:len(cand)] == cand:
-            if len(cand) > melhor_len:
-                melhor, melhor_len = raw, len(cand)
-    return melhor
-
 def _eh_erro_de_confirmacao(texto_res: str) -> bool:
     t = (texto_res or "").lower()
     return "confirma" in t and ("cancelad" in t or "necess" in t)
@@ -252,6 +224,32 @@ def criar_registrador_evento_final(
 
     return registrar_evento
 
+def _montar_resposta_deterministica(
+    contexto_modelo: list[dict[str, Any]],
+    abortado_por_erro: bool,
+) -> Optional[str]:
+    if not contexto_modelo or abortado_por_erro:
+        return None
+    if not all(bool(item.get("ok")) for item in contexto_modelo):
+        return None
+
+    itens_validos = [
+        (
+            str(item.get("ferramenta") or "").strip(),
+            str(item.get("texto") or "").strip(),
+        )
+        for item in contexto_modelo
+    ]
+    itens_validos = [(f, t) for f, t in itens_validos if t]
+    if not itens_validos:
+        return None
+
+    if len(itens_validos) == 1:
+        return itens_validos[0][1]
+    
+    linhas = [f"- {f}: {t}" if f else f"- {t}" for f, t in itens_validos]
+    return "Concluído:\n" + "\n".join(linhas)
+
 def rodar_laco_agente(
     entrada_usuario: str,
     registro: RegistroFerramentas,
@@ -404,22 +402,29 @@ def rodar_laco_agente(
                 abortado_por_erro = True
                 break
 
-    system_final = (
-        "Você é o CROMOS_ALFA, um assistente pessoal local. "
-        "Responda em português de forma direta e objetiva. "
-        "Se ferramentas foram executadas, informe o que deu certo ou falhou com base nos resultados. "
-        "Se nenhuma ferramenta foi necessária, responda à pergunta diretamente."
+    resposta_det = _montar_resposta_deterministica(
+        contexto_modelo=contexto_modelo,
+        abortado_por_erro=abortado_por_erro,
     )
-    payload_final = json.dumps(
-        {
-            "pedido": entrada_usuario,
-            "abortado_por_erro": abortado_por_erro,
-            "replans": replans,
-            "resultados": contexto_modelo,
-        },
-        ensure_ascii=False,
-    )
-    resposta = gerar_texto(system_final, payload_final).strip()
+    if resposta_det is not None:
+        resposta = resposta_det
+    else:
+        system_final = (
+            "Você é o CROMOS_ALFA, um assistente pessoal local. "
+            "Responda em português de forma direta e objetiva. "
+            "Se ferramentas foram executadas, informe o que deu certo ou falhou com base nos resultados. "
+            "Se nenhuma ferramenta foi necessária, responda à pergunta diretamente."
+        )
+        payload_final = json.dumps(
+            {
+                "pedido": entrada_usuario,
+                "abortado_por_erro": abortado_por_erro,
+                "replans": replans,
+                "resultados": contexto_modelo,
+            },
+            ensure_ascii=False,
+        )
+        resposta = gerar_texto(system_final, payload_final).strip()
 
     ultimo_gatilho = (
         historico_passos[-1]["args"].get("gatilho")
