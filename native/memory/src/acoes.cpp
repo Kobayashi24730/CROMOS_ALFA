@@ -295,7 +295,7 @@ std::optional<AcaoMatch> AcoesEngine::resolverAcao(
     return melhor;
 }
 
-
+//! Existem inconsistências nos registros da tabela public.acoes, principalmente na utilização dos campos categoria, descricao e alvo, além de uma possível divergência no filtro por categoria.
 std::vector<AcaoDefinicao> AcoesEngine::retornarRegistrosEspecificos(
     const std::string& plataforma,
     const std::string& categoria,

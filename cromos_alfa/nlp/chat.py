@@ -188,26 +188,35 @@ def _criar_adaptador_acao_tipada(
                     meta = v
                     break
 
-        tipo_acao = _ler_meta_acao(meta, "tipo_acao")
-        alvo = _ler_meta_acao(meta, "alvo")
-        if not tipo_acao:
-            tipo_acao = str(args.get("tipo_acao") or chave).strip().lower()
-        if not alvo:
-            alvo = str(args.get("alvo") or args.get("termo") or args.get("query") or "").strip()
+        #? A ação precisa existir no mapa carregado do banco.
+        if meta is None:
+            return {"ok": False, "texto": f"Ação '{chave}' não está cadastrada ou não está ativa."}
+        
+        #? Tipo e alvo são sempre definidos pelo banco, nunca pelo LLM.
+        tipo_acao = _ler_meta_acao(meta, "tipo_acao").strip().lower()
+        alvo = _ler_meta_acao(meta, "alvo").strip()
 
-        eh_pesquisa = any(p in chave for p in ("PESQUIS", "BUSC", "PROCUR")) or (
-            "{termo}" in alvo.lower()
+        if not tipo_acao:
+            return { "ok": False, "texto": f"A ação '{chave}' não possui tipo_acao configurado no banco."}
+
+        if not alvo:
+            return { "ok": False, "texto": f"A ação '{chave}' não possui alvo configurado no banco."}
+
+        eh_pesquisa = (
+            any(p in chave for p in ("PESQUIS", "BUSC", "PROCUR"))
+            or "{termo}" in alvo.lower()
         )
-        termo = _extrair_termo_pesquisa(entrada_usuario, args) if eh_pesquisa else ""
+
+        termo = (
+            _extrair_termo_pesquisa(entrada_usuario, args)
+            if eh_pesquisa
+            else ""
+        )
 
         if "{termo}" in alvo.lower():
             if not termo:
-                return {
-                    "ok": False,
-                    "texto": f"Termo de busca ausente para '{chave}'.",
-                }
-            termo_codificado = quote_plus(termo)
-            alvo = alvo.replace("{termo}", termo_codificado)
+                return {"ok": False, "texto": f"Termo de busca ausente para '{chave}'."}
+            alvo = re.sub(r"\{termo\}", quote_plus(termo), alvo, flags=re.IGNORECASE)
 
         texto_ia = (termo or str(args.get("texto_ia") or args.get("termo") or entrada_usuario).strip())
 

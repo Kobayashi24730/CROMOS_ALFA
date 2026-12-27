@@ -3,8 +3,11 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
-MSYS_UCRT64_BIN = r"C:\msys64\ucrt64\bin"
-
+MSYS_UCRT64_BIN = os.getenv(
+    "CROMOS_UCRT_BIN",
+    r"C:\msys64\ucrt64\bin",
+)
+_DLL_HANDLES = []
 
 def carregar_modulo_cromos(raiz_projeto: Optional[Path] = None):
     if raiz_projeto is None:
@@ -13,11 +16,15 @@ def carregar_modulo_cromos(raiz_projeto: Optional[Path] = None):
     if sys.platform == "win32" and hasattr(os, "add_dll_directory"):
         ucrt_bin = Path(MSYS_UCRT64_BIN)
         if ucrt_bin.is_dir():
-            os.add_dll_directory(str(ucrt_bin))
+            handle = os.add_dll_directory(str(ucrt_bin))
+            _DLL_HANDLES.append(handle)
 
     build_dir = raiz_projeto / "build_py"
+    if not build_dir.is_dir():
+        raise FileNotFoundError(f"Diretório do módulo C++ não encontrado: {build_dir}")
+
     build_str = str(build_dir)
-    if build_dir.is_dir() and build_str not in sys.path:
+    if build_str not in sys.path:
         sys.path.insert(0, build_str)
 
     import cromos_core as cc
