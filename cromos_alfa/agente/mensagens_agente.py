@@ -88,7 +88,7 @@ def montar_prompt_replanejamento(
 ) -> str:
     import json as _json
 
-    gatilho_txt = ", ".join(gatilhos_ativos) if gatilhos_ativos else "(nenhum)"
+    gatilhos_txt = ", ".join(gatilhos_ativos) if gatilhos_ativos else "(nenhum)"
     notas_txt = ", ".join(titulos_notas) if titulos_notas else "(nenhuma)"
     historico_txt = _json.dumps(historico_passos, ensure_ascii=False)
     erro_txt = _json.dumps(erro_atual, ensure_ascii=False)

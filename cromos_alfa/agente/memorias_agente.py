@@ -16,7 +16,7 @@ GerarTextoCallback = Callable[[str, str], str]
 
 def _normalizar_chave(valor: Any) -> str:
     texto = str(valor or "").strip().lower()
-    texto = re.sub("[^\w-]+", "_", texto, flags=re.UNICODE).strip("_- ")
+    texto = re.sub(r"[^\w-]+", "_", texto, flags=re.UNICODE).strip("_- ")
     return texto[:MAX_CHARS_CHAVE]
 
 def _normalizar_importancia(valor: Any) -> int:
@@ -38,14 +38,14 @@ def _salvar_fato_json(chave: str, fato: str, importancia: int) -> None:
         try:
             bruto = json.loads(caminho.read_text(encoding="utf-8"))
             if isinstance(bruto, dict) and isinstance(bruto.get("memorias"), list):
-                itens = bruto
+                itens = bruto["memorias"]
             elif isinstance(bruto, list):
                 itens = bruto
         except (OSError, json.JSONDecodeError):
             itens = []
     itens.append({"chave": chave, "conteudo": fato, "importancia": importancia})
     caminho.write_text(
-        json.dump({"memorias": itens}, ensure_ascii=False, indent=2),
+        json.dumps({"memorias": itens}, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
 
@@ -121,7 +121,7 @@ def _extrair_fatos_json(texto: str) -> list[dict[str, Any]]:
         return []
 
     try:
-        dados - json.loads(match.group(0))
+        dados = json.loads(match.group(0))
     except json.JSONDecodeError:
         return []
     if not isinstance(dados, dict):

@@ -358,7 +358,7 @@ def specs_notas(
             },
             "required": ["titulo", "conteudo"],
         },
-        handler = _com_pasta(editar_nota),
+        handler = _com_pasta(salvar_nota),
     )
     spec_editar = FerramentaSpec(
         nome="editar_nota",

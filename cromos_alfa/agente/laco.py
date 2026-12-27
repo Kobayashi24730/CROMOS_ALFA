@@ -282,7 +282,7 @@ def rodar_laco_agente(
     gatilhos_vistos: set[tuple[str, str]] = set()
     pesquisa_ja_executada = False
     replans = 0
-    fila: list[dict[str, Any]] == list(plano)
+    fila: list[dict[str, Any]] = list(plano)
     rodada = 0
 
     while fila:
