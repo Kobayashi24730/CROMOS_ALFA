@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import traceback
 import importlib
 import json
 import os
@@ -452,6 +453,8 @@ def chat_process(texto_usuario: str) -> str:
             return _sanitizar_resposta_agente(resposta)
 
         except Exception as exc:
+            print(f"⚠️ Falha no laço do agente: {exc}")
+            traceback.print_exc()
             console.print(
                 f"[yellow]⚠️ Falha no laço do agente, usando chat direto: {exc}[/yellow]"
             )

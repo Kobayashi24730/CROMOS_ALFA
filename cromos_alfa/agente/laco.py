@@ -68,6 +68,34 @@ def _emitir_evento(
 def _normalizar_gatilho(nome: str) -> str:
     return re.sub(r"\s+", " ", nome.replace("_", " ")).strip().upper()
 
+def _resolver_gatilho_candidato(
+    candidato_norm: str,
+    mapa_gatilhos: dict[str, str],
+) -> Optional[str]:
+    #? Correspondência exata primeiro (comportamento atual).
+    if candidato_norm in mapa_gatilhos:
+        return mapa_gatilhos[candidato_norm]
+
+    cand = candidato_norm.split()
+    if not cand:
+        return None
+
+    #? Tolerância por prefixo de tokens para variações típicas do planejador
+    #? (ex.: "PESQUISAR_NO_YOUTUBE_COM_TERMO" -> "PESQUISAR_NO_YOUTUBE").
+    #? Só vale relação de prefixo; gatilho inventado sem prefixo conhecido
+    #? (ex.: "ABRIR_YOUTUBE_RESULTADO") continua inválido.
+    melhor: Optional[str] = None
+    melhor_len = 0
+    for norm, raw in mapa_gatilhos.items():
+        known = norm.split()
+        if len(cand) > len(known) and cand[:len(known)] == known:
+            if len(known) > melhor_len:
+                melhor, melhor_len = raw, len(known)
+        elif len(known) > len(cand) >= 2 and known[:len(cand)] == cand:
+            if len(cand) > melhor_len:
+                melhor, melhor_len = raw, len(cand)
+    return melhor
+
 def _executar_passo(
     registro: RegistroFerramentas,
     passo: dict[str, Any],
@@ -88,7 +116,7 @@ def _executar_passo(
     #? Caso 1: passo via gatilho explícito
     if gatilho:
         gatilho_norm = _normalizar_gatilho(gatilho)
-        gatilho_resolvido = mapa_gatilhos.get(gatilho_norm)
+        gatilho_resolvido = _resolver_gatilho_candidato(gatilho_norm, mapa_gatilhos)
         if gatilho_resolvido is None:
             return (
                 "passo_invalido", args,
@@ -120,8 +148,11 @@ def _executar_passo(
 
     #? Caso 2: modelo colocou o nome do gatilho no campo `ferramenta`
     ferramenta_norm = _normalizar_gatilho(ferramenta)
-    if not gatilho and ferramenta_norm in mapa_gatilhos:
-        gatilho_resolvido = mapa_gatilhos[ferramenta_norm]
+    gatilho_via_ferramenta = (
+        _resolver_gatilho_candidato(ferramenta_norm, mapa_gatilhos) if not gatilho else None
+    )
+    if gatilho_via_ferramenta is not None:
+        gatilho_resolvido = gatilho_via_ferramenta
         res = registro.executar_gatilho(
             gatilho=gatilho_resolvido,
             args=args,
@@ -234,6 +265,14 @@ def rodar_laco_agente(
         if ok and eh_pesquisa:
             pesquisa_ja_executada = True
         texto_res = str(res.get("texto", ""))
+        #? Passo inválido DEPOIS de um sucesso neste turno é cadeia inventada
+        #? pelo planejador (ex.: "abrir resultado", "clicar vídeo"). O pedido
+        #? já foi cumprido: encerra sem contar erro e sem envenenar a resposta
+        #? final com um "passo_invalido" que o usuário não pediu.
+        if ferramenta == "passo_invalido" and any(
+            bool((p.get("resultado") or {}).get("ok")) for p in historico_passos
+        ):
+            break
 
         registro_passo = {
             "rodada": rodada,

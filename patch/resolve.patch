@@ -1,0 +1,976 @@
+diff --git a/cromos_alfa/agente/laco.py b/cromos_alfa/agente/laco.py
+index 53c44b2..b8793da 100644
+--- a/cromos_alfa/agente/laco.py
++++ b/cromos_alfa/agente/laco.py
+@@ -11,7 +11,9 @@ from cromos_alfa.agente.ferramentas import (
+     ResultadoFerramenta,
+ )
+ from cromos_alfa.agente.mensagens_agente import (
++    SYSTEM_REPLANEJADOR,
+     SYSTEM_PLANEJADOR,
++    montar_prompt_replanejamento,
+     montar_prompt_planejamento,
+ )
+ 
+@@ -25,6 +27,7 @@ class ResultadoLaco:
+     passos_executados: list[dict[str, Any]] = field(default_factory=list)
+     erros_seguidos: int = 0
+     abortado_por_erro: bool = False
++    replans: int = 0
+ 
+ 
+ def _extrair_json_plano(texto: str) -> list[dict[str, Any]]:
+@@ -68,6 +71,54 @@ def _emitir_evento(
+ def _normalizar_gatilho(nome: str) -> str:
+     return re.sub(r"\s+", " ", nome.replace("_", " ")).strip().upper()
+ 
++def _eh_erro_de_confirmacao(texto_res: str) -> bool:
++    t = (texto_res or "").lower()
++    return "confirma" in t and ("cancelad" in t or "necess" in t)
++
++def _filtrar_passos_replan(
++    passos: list[dict[str, Any]],
++    gatilhos_vistos: set[tuple[str, str]],
++    tentativas_restantes: int,
++) -> list[dict[str, Any]]:
++    #? O replan só pode trazer passos NOVOS (gatilho+termo não executado),
++    #? senão o modelo entra em loop repetindo o passo que falhou.
++    uteis: list[dict[str, Any]] = []
++    for passo in passos:
++        cand = _normalizar_gatilho(str(passo.get("gatilho") or passo.get("ferramenta") or ""))
++        termo = str(passo.get("termo") or passo.get("query") or passo.get("busca") or "").strip().lower()
++        if cand and (cand, termo) in gatilhos_vistos:
++            continue
++        uteis.append(passo)
++    return uteis[: max(0, tentativas_restantes)]
++
++def _resolver_gatilho_candidato(
++    candidato_norm: str,
++    mapa_gatilhos: dict[str, str],
++) -> Optional[str]:
++    #? Correspondência exata primeiro (comportamento atual).
++    if candidato_norm in mapa_gatilhos:
++        return mapa_gatilhos[candidato_norm]
++
++    cand = candidato_norm.split()
++    if not cand:
++        return None
++
++    #? Tolerância por prefixo de tokens para variações típicas do planejador
++    #? (ex.: "PESQUISAR_NO_YOUTUBE_COM_TERMO" -> "PESQUISAR_NO_YOUTUBE").
++    #? Só vale relação de prefixo; gatilho inventado sem prefixo conhecido
++    #? (ex.: "ABRIR_YOUTUBE_RESULTADO") continua inválido.
++    melhor: Optional[str] = None
++    melhor_len = 0
++    for norm, raw in mapa_gatilhos.items():
++        known = norm.split()
++        if len(cand) > len(known) and cand[:len(known)] == known:
++            if len(known) > melhor_len:
++                melhor, melhor_len = raw, len(known)
++        elif len(known) > len(cand) >= 2 and known[:len(cand)] == cand:
++            if len(cand) > melhor_len:
++                melhor, melhor_len = raw, len(cand)
++    return melhor
++
+ def _executar_passo(
+     registro: RegistroFerramentas,
+     passo: dict[str, Any],
+@@ -88,7 +139,7 @@ def _executar_passo(
+     #? Caso 1: passo via gatilho explícito
+     if gatilho:
+         gatilho_norm = _normalizar_gatilho(gatilho)
+-        gatilho_resolvido = mapa_gatilhos.get(gatilho_norm)
++        gatilho_resolvido = _resolver_gatilho_candidato(gatilho_norm, mapa_gatilhos)
+         if gatilho_resolvido is None:
+             return (
+                 "passo_invalido", args,
+@@ -120,8 +171,12 @@ def _executar_passo(
+ 
+     #? Caso 2: modelo colocou o nome do gatilho no campo `ferramenta`
+     ferramenta_norm = _normalizar_gatilho(ferramenta)
+-    if not gatilho and ferramenta_norm in mapa_gatilhos:
+-        gatilho_resolvido = mapa_gatilhos[ferramenta_norm]
++    gatilho_via_ferramenta = (
++        _resolver_gatilho_candidato(ferramenta_norm, mapa_gatilhos)
++        if not gatilho else None
++    )
++    if gatilho_via_ferramenta is not None:
++        gatilho_resolvido = gatilho_via_ferramenta
+         res = registro.executar_gatilho(
+             gatilho=gatilho_resolvido,
+             args=args,
+@@ -180,6 +235,7 @@ def rodar_laco_agente(
+     confirmar: Optional[ConfirmadorCallback] = None,
+     max_rodadas: int = 3,
+     max_erros_seguidos: int = 3,
++    max_replans: int = 2,
+ ) -> ResultadoLaco:
+     gatilhos_ativos = registro.gatilhos_ativos()
+     notas_lista = list(titulos_notas or [])
+@@ -198,8 +254,13 @@ def rodar_laco_agente(
+     abortado_por_erro = False
+     gatilhos_vistos: set[tuple[str, str]] = set()
+     pesquisa_ja_executada = False
++    replans = 0
++    fila: list[dict[str, Any]] = list(plano)
++    rodada = 0
+ 
+-    for rodada, passo in enumerate(plano, start=1):
++    while fila:
++        passo = fila.pop(0)
++        rodada += 1
+         gatilho_candidato = _normalizar_gatilho(
+             str(passo.get("gatilho") or passo.get("ferramenta") or "")
+         )
+@@ -235,6 +296,15 @@ def rodar_laco_agente(
+             pesquisa_ja_executada = True
+         texto_res = str(res.get("texto", ""))
+ 
++        #? Passo inválido DEPOIS de um sucesso neste turno é cadeia inventada
++        #? pelo planejador (ex.: "abrir resultado", "clicar vídeo"). O pedido
++        #? já foi cumprido: encerra sem contar erro e sem envenenar a resposta
++        #? final com um "passo_invalido" que o usuário não pediu.
++        if ferramenta == "passo_invalido" and any(
++            bool((p.get("resultado") or {}).get("ok")) for p in historico_passos
++        ):
++            break
++
+         registro_passo = {
+             "rodada": rodada,
+             "ferramenta": ferramenta,
+@@ -268,6 +338,42 @@ def rodar_laco_agente(
+             erros_seguidos = 0
+         else:
+             erros_seguidos += 1
++            #? Devolve o erro ao modelo para ele corrigir o passo (replan).
++            #? Sem correção possível ou sem tentativas: mantém a trava atual
++            #? de abortar após max_erros_seguidos erros seguidos.
++            if (
++                replans < max_replans
++                and erros_seguidos < max_erros_seguidos
++                and not _eh_erro_de_confirmacao(texto_res)
++            ):
++                replans += 1
++                prompt_replan = montar_prompt_replanejamento(
++                    entrada_usuario=entrada_usuario,
++                    gatilhos_ativos=gatilhos_ativos,
++                    titulos_notas=notas_lista,
++                    historico_passos=historico_passos,
++                    erro_atual={
++                        "rodada": rodada,
++                        "ferramenta": ferramenta,
++                        "args": args_log,
++                        "ok": False,
++                        "texto": texto_res,
++                    },
++                    tentativas_restantes=max_replans - replans + 1,
++                )
++                try:
++                    bruto_replan = gerar_texto(SYSTEM_REPLANEJADOR, prompt_replan)
++                    novos = _filtrar_passos_replan(
++                        _extrair_json_plano(bruto_replan),
++                        gatilhos_vistos,
++                        tentativas_restantes=max_replans - replans + 1,
++                    )
++                except Exception:
++                    novos = []
++                if novos:
++                    #? Correção tem prioridade sobre o restante do plano antigo.
++                    fila = novos + fila
++                    continue
+             if erros_seguidos >= max_erros_seguidos:
+                 abortado_por_erro = True
+                 break
+@@ -282,6 +388,7 @@ def rodar_laco_agente(
+         {
+             "pedido": entrada_usuario,
+             "abortado_por_erro": abortado_por_erro,
++            "replans": replans,
+             "resultados": contexto_modelo,
+         },
+         ensure_ascii=False,
+@@ -306,6 +413,7 @@ def rodar_laco_agente(
+             "resultado_json": {
+                 "total_passos": len(historico_passos),
+                 "abortado_por_erro": abortado_por_erro,
++                "replans": replans,
+             },
+             "sucesso": not abortado_por_erro,
+         }
+@@ -316,4 +424,5 @@ def rodar_laco_agente(
+         passos_executados=historico_passos,
+         erros_seguidos=erros_seguidos,
+         abortado_por_erro=abortado_por_erro,
+-    )
+\ No newline at end of file
++        replans=replans,
++    )
+diff --git a/cromos_alfa/agente/memorias_agente.py b/cromos_alfa/agente/memorias_agente.py
+new file mode 100644
+index 0000000..b5166ea
+--- /dev/null
++++ b/cromos_alfa/agente/memorias_agente.py
+@@ -0,0 +1,180 @@
++from __future__ import annotations
++
++import json
++import re
++from pathlib import Path
++from typing import Any, Callable, Optional
++
++from cromos_alfa.agente.ferramentas import FerramentaSpec, ResultadoFerramenta
++
++MAX_CHARS_FATO = 500
++MAX_CHARS_CHAVE = 60
++MAX_FATOS_POR_TURNO = 5
++IMPORTANCIA_PADRAO = 3
++
++SalvarMemoriaCallback = Callable[[str, str, str, int], None]
++GerarTextoCallback = Callable[[str, str], str]
++
++
++def _normalizar_chave(valor: Any) -> str:
++    texto = str(valor or "").strip().lower()
++    texto = re.sub(r"[^\w-]+", "_", texto, flags=re.UNICODE).strip("_- ")
++    return texto[:MAX_CHARS_CHAVE]
++
++
++def _normalizar_importancia(valor: Any) -> int:
++    try:
++        nivel = int(valor)
++    except (TypeError, ValueError):
++        return IMPORTANCIA_PADRAO
++    return max(1, min(5, nivel))
++
++
++def _salvar_fato_json(chave: str, fato: str, importancia: int) -> None:
++    #? Fallback sem banco: data/memoria.json no formato lido por
++    #? memorias.buscar_memorias_json_fallback ({"memorias": [...]}).
++    from cromos_alfa.nlp.config import CAMINHO_MEMORIA_JSON
++
++    caminho: Path = CAMINHO_MEMORIA_JSON
++    caminho.parent.mkdir(parents=True, exist_ok=True)
++    itens: list[Any] = []
++    if caminho.exists():
++        try:
++            bruto = json.loads(caminho.read_text(encoding="utf-8"))
++            if isinstance(bruto, dict) and isinstance(bruto.get("memorias"), list):
++                itens = bruto["memorias"]
++            elif isinstance(bruto, list):
++                itens = bruto
++        except (OSError, json.JSONDecodeError):
++            itens = []
++    itens.append({"chave": chave, "conteudo": fato, "importancia": importancia})
++    caminho.write_text(
++        json.dumps({"memorias": itens}, ensure_ascii=False, indent=2),
++        encoding="utf-8",
++    )
++
++
++def salvar_memoria_direto(
++    chave: Any,
++    fato: Any,
++    importancia: Any = IMPORTANCIA_PADRAO,
++    *,
++    salvar_no_banco: Optional[SalvarMemoriaCallback] = None,
++) -> ResultadoFerramenta:
++    chave_norm = _normalizar_chave(chave)
++    fato_limpo = str(fato or "").strip()
++    if not fato_limpo:
++        return {"ok": False, "texto": "Fato vazio: nada para salvar na memoria."}
++    if len(fato_limpo) > MAX_CHARS_FATO:
++        fato_limpo = fato_limpo[:MAX_CHARS_FATO]
++    nivel = _normalizar_importancia(importancia)
++    if not chave_norm:
++        chave_norm = _normalizar_chave(fato_limpo[:40]) or "fato"
++
++    try:
++        if salvar_no_banco is not None:
++            salvar_no_banco("fato", chave_norm, fato_limpo, nivel)
++        else:
++            _salvar_fato_json(chave_norm, fato_limpo, nivel)
++    except Exception as exc:
++        return {"ok": False, "texto": f"Erro ao salvar memoria '{chave_norm}': {exc}"}
++
++    return {
++        "ok": True,
++        "texto": f"Fato '{chave_norm}' salvo na memoria.",
++        "dados": {"chave": chave_norm, "fato": fato_limpo, "importancia": nivel},
++    }
++
++
++def spec_salvar_memoria(
++    salvar_no_banco: Optional[SalvarMemoriaCallback] = None,
++) -> FerramentaSpec:
++    def _handler(args: dict[str, Any], entrada_usuario: str = "") -> ResultadoFerramenta:
++        _ = entrada_usuario
++        return salvar_memoria_direto(
++            args.get("chave") or args.get("titulo") or "",
++            args.get("fato") or args.get("conteudo") or args.get("texto") or "",
++            args.get("importancia", IMPORTANCIA_PADRAO),
++            salvar_no_banco=salvar_no_banco,
++        )
++
++    return FerramentaSpec(
++        nome="salvar_memoria",
++        descricao=(
++            "Salva um fato duravel sobre o usuario/projeto na memoria de longo prazo "
++            "(preferencias, decisoes, rotinas). Use quando o usuario afirmar algo "
++            "que deve ser lembrado em conversas futuras."
++        ),
++        parametros={
++            "type": "object",
++            "properties": {
++                "chave": {"type": "string", "description": "Identificador curto, ex.: prefere_tema_escuro"},
++                "fato": {"type": "string", "description": "Texto curto e objetivo do fato"},
++                "importancia": {"type": "integer", "description": "1 a 5 (padrao 3)"},
++            },
++            "required": ["fato"],
++        },
++        handler=_handler,
++    )
++
++
++def _extrair_fatos_json(texto: str) -> list[dict[str, Any]]:
++    bruto = (texto or "").strip()
++    if not bruto:
++        return []
++    bruto = re.sub(
++        r"^```(?:json)?\s*|\s*```$", "", bruto, flags=re.IGNORECASE | re.DOTALL
++    ).strip()
++    match = re.search(r"\{.*\}", bruto, flags=re.DOTALL)
++    if not match:
++        return []
++    try:
++        dados = json.loads(match.group(0))
++    except json.JSONDecodeError:
++        return []
++    if not isinstance(dados, dict):
++        return []
++    fatos = dados.get("fatos")
++    if not isinstance(fatos, list):
++        return []
++    return [f for f in fatos if isinstance(f, dict)]
++
++
++def extrair_e_salvar_fatos(
++    entrada_usuario: str,
++    resposta_ia: str,
++    fatos_conhecidos: list[str],
++    gerar_texto: GerarTextoCallback,
++    salvar_no_banco: Optional[SalvarMemoriaCallback] = None,
++) -> list[dict[str, Any]]:
++    #? Extrai fatos novos do turno e salva sozinho (banco ou JSON fallback).
++    #? Falha aqui nunca derruba a resposta: retorna [] em qualquer erro.
++    try:
++        from cromos_alfa.agente.mensagens_agente import (
++            SYSTEM_EXTRATOR_FATOS,
++            montar_prompt_extracao_fatos,
++        )
++
++        prompt = montar_prompt_extracao_fatos(
++            entrada_usuario, resposta_ia, list(fatos_conhecidos or [])
++        )
++        bruto = gerar_texto(SYSTEM_EXTRATOR_FATOS, prompt)
++        salvos: list[dict[str, Any]] = []
++        conhecidos = {str(f).strip().lower() for f in (fatos_conhecidos or []) if f}
++        vistos_neste_turno: set[str] = set()
++        for item in _extrair_fatos_json(bruto)[:MAX_FATOS_POR_TURNO]:
++            fato = str(item.get("fato") or item.get("conteudo") or "").strip()
++            if not fato or fato.lower() in conhecidos or fato.lower() in vistos_neste_turno:
++                continue
++            vistos_neste_turno.add(fato.lower())
++            res = salvar_memoria_direto(
++                item.get("chave") or "",
++                fato,
++                item.get("importancia", IMPORTANCIA_PADRAO),
++                salvar_no_banco=salvar_no_banco,
++            )
++            if res.get("ok"):
++                salvos.append(res.get("dados", {}))
++        return salvos
++    except Exception:
++        return []
+diff --git a/cromos_alfa/agente/mensagens_agente.py b/cromos_alfa/agente/mensagens_agente.py
+index fa7dba7..6c7e767 100644
+--- a/cromos_alfa/agente/mensagens_agente.py
++++ b/cromos_alfa/agente/mensagens_agente.py
+@@ -33,6 +33,38 @@ REGRAS DE SELEÇÃO DE FERRAMENTAS:
+ - Não invente ações complementares.
+ """
+ 
++SYSTEM_REPLANEJADOR = """
++Você é o planejador do CROMOS_ALFA em modo de CORREÇÃO.
++Um ou mais passos já foram executados e falharam. Você recebe o pedido, os
++passos já executados (com ok/texto de cada um) e o erro do passo que falhou.
++Responda APENAS com JSON válido no formato:
++{"passos": [{"ferramenta": "executar_acao", "gatilho": "...", "termo": "..."}]}
++
++Regras de correção:
++    - Corrija SOMENTE o que falhou; nunca repita passo que já deu ok=true.
++    - Use apenas gatilhos de GATILHOS_ATIVOS e ferramentas conhecidas
++      (executar_acao, ler_nota, salvar_nota, editar_nota, salvar_memoria).
++    - Se o erro foi "Gatilho não autorizado ou inexistente", escolha o gatilho
++      válido mais próximo da lista em vez de repetir o nome inventado.
++    - Se o erro foi falta de confirmação, NÃO insista: devolva {"passos": []}.
++    - Se não houver correção possível, devolva {"passos": []} (o turno final
++      explica a falha ao usuário).
++    - Máximo de 2 passos de correção.
++"""
++
++SYSTEM_EXTRATOR_FATOS = """
++Você extrai fatos duráveis da conversa para a memória de longo prazo do CROMOS_ALFA.
++Responda APENAS com JSON válido no formato:
++{"fatos": [{"chave": "curta_sem_espacos", "fato": "texto curto e objetivo", "importancia": 3}]}
++
++Extraia SOMENTE fatos estáveis sobre o usuário/projeto que valem para turnos futuros:
++preferências, nomes, projetos em andamento, decisões, restrições, rotinas.
++Nunca extraia: pedidos pontuais, perguntas, comandos executados, resultados de
++busca, dados sensíveis (senhas, tokens, documentos) nem o que já está em FATOS_CONHECIDOS.
++importancia: 1 (menor) a 5 (maior); use 3 como padrão.
++Se não houver fato novo, responda {"fatos": []}.
++"""
++
+ 
+ def montar_prompt_planejamento(
+     entrada_usuario: str,
+@@ -45,4 +77,41 @@ def montar_prompt_planejamento(
+         f"GATILHOS_ATIVOS: {gatilhos_txt}\n"
+         f"NOTAS_DISPONIVEIS: {notas_txt}\n"
+         f"PEDIDO: {entrada_usuario}"
+-    )
+\ No newline at end of file
++    )
++
++
++def montar_prompt_replanejamento(
++    entrada_usuario: str,
++    gatilhos_ativos: list[str],
++    titulos_notas: list[str],
++    historico_passos: list[dict],
++    erro_atual: dict,
++    tentativas_restantes: int,
++) -> str:
++    import json as _json
++
++    gatilhos_txt = ", ".join(gatilhos_ativos) if gatilhos_ativos else "(nenhum)"
++    notas_txt = ", ".join(titulos_notas) if titulos_notas else "(nenhuma)"
++    historico_txt = _json.dumps(historico_passos, ensure_ascii=False)
++    erro_txt = _json.dumps(erro_atual, ensure_ascii=False)
++    return (
++        f"GATILHOS_ATIVOS: {gatilhos_txt}\n"
++        f"NOTAS_DISPONIVEIS: {notas_txt}\n"
++        f"PEDIDO: {entrada_usuario}\n"
++        f"PASSOS_EXECUTADOS: {historico_txt}\n"
++        f"ERRO_ATUAL: {erro_txt}\n"
++        f"TENTATIVAS_DE_CORRECAO_RESTANTES: {tentativas_restantes}"
++    )
++
++
++def montar_prompt_extracao_fatos(
++    entrada_usuario: str,
++    resposta_ia: str,
++    fatos_conhecidos: list[str],
++) -> str:
++    conhecidos = "\n".join(f"- {f}" for f in fatos_conhecidos if f) or "(nenhum)"
++    return (
++        f"FATOS_CONHECIDOS:\n{conhecidos}\n"
++        f"USUARIO: {entrada_usuario}\n"
++        f"ASSISTENTE: {resposta_ia}"
++    )
+diff --git a/cromos_alfa/agente/notas.py b/cromos_alfa/agente/notas.py
+index 75b2f37..506778d 100644
+--- a/cromos_alfa/agente/notas.py
++++ b/cromos_alfa/agente/notas.py
+@@ -6,11 +6,25 @@ from typing import Any, Optional
+ 
+ from cromos_alfa.agente.ferramentas import FerramentaSpec, ResultadoFerramenta
+ 
+-PASTA_NOTAS_PADRAO = Path("data/notas")
++
++def _pasta_notas_padrao() -> Path:
++    #? Ancorada na raiz do projeto (BASE_DIR/data/notas), nao no cwd do processo.
++    try:
++        from cromos_alfa.nlp.config import DATA_DIR
++
++        return DATA_DIR / "notas"
++    except Exception:
++        return Path(__file__).resolve().parents[2] / "data" / "notas"
++
++
++PASTA_NOTAS_PADRAO = _pasta_notas_padrao()
+ MAX_CHARS_TITULO = 80
+ MAX_CHARS_CONTEUDO = 50_000
++MAX_LINKS_POR_NOTA = 50
++
++#? _pasta_notas NAO vem de args (o planejador nao pode injetar caminho);
++#? so via wrapper em specs_notas(pasta=...) / parametro _pasta dos handlers.
+ 
+-#! hoje ler_nota, salvar_nota e editar_nota aceitam args.get("_pasta_notas"), para testes funciona bem mas para produção e bom garantir que o planejador não consiga injetar _pasta_notas via args(ou só aceitar via functools.partial / wrapper no registro)
+ 
+ def _resolver_pasta_notas(pasta: Optional[Path] = None) -> Path:
+     base = Path(pasta) if pasta is not None else PASTA_NOTAS_PADRAO
+@@ -18,44 +32,104 @@ def _resolver_pasta_notas(pasta: Optional[Path] = None) -> Path:
+     resolvida.mkdir(parents=True, exist_ok=True)
+     return resolvida
+ 
++
+ def sanitizar_titulo_nota(titulo: Any) -> str:
+-    #? Sanitiza o título para impedir path traversal e caracteres inválidos.
++    #? Sanitiza o titulo para impedir path traversal e caracteres invalidos.
+     if not isinstance(titulo, str):
+-        raise ValueError("Título da nota deve ser texto.")
++        raise ValueError("Titulo da nota deve ser texto.")
+ 
+     bruto = titulo.strip()
+     if not bruto:
+-        raise ValueError("Título da nota não pode ser vazio.")
++        raise ValueError("Titulo da nota nao pode ser vazio.")
+ 
+-    #? Bloqueia separadores explícitos e drive letters antes de normalizar
++    #? Bloqueia separadores explicitos e drive letters antes de normalizar
+     if "/" in bruto or "\\" in bruto or ":" in bruto or "\x00" in bruto:
+-        raise ValueError("Título da nota contém caracteres de caminho proibidos.")
++        raise ValueError("Titulo da nota contem caracteres de caminho proibidos.")
+ 
+-    #? Remove extensão .md se o modelo incluir
++    #? Remove extensao .md se o modelo incluir
+     if bruto.lower().endswith(".md"):
+         bruto = bruto[:-3].strip()
+ 
+-    #? Troca espaços/pontuação insegura por hífen, mantendo letras, números, _ e -
++    #? Troca espacos/pontuacao insegura por hifen, mantendo letras, numeros, _ e -
+     slug = re.sub(r"[^\w\s-]", "", bruto, flags=re.UNICODE)
+     slug = re.sub(r"[-\s]+", "-", slug).strip("._- ")
+ 
+     if not slug or slug in {".", ".."}:
+-        raise ValueError("Título da nota inválido após sanitização.")
++        raise ValueError("Titulo da nota invalido apos sanitizacao.")
+ 
+     return slug[:MAX_CHARS_TITULO]
+ 
++
+ def _caminho_nota_seguro(titulo: Any, pasta: Optional[Path] = None) -> tuple[str, Path]:
+     base = _resolver_pasta_notas(pasta)
+     slug = sanitizar_titulo_nota(titulo)
+     destino = (base / f"{slug}.md").resolve()
+ 
+     if not destino.is_relative_to(base):
+-        raise ValueError("Caminho da nota fora do diretório permitido.")
++        raise ValueError("Caminho da nota fora do diretorio permitido.")
+ 
+     return slug, destino
+ 
++
++_RE_LINK = re.compile(r"\[\[([^\]\n]{1,120})\]\]")
++
++
++def extrair_links(conteudo: str) -> list[str]:
++    #? Extrai links [[Titulo]] (com alias [[Titulo|texto]] -> guarda o titulo).
++    links: list[str] = []
++    vistos: set[str] = set()
++    for bruto in _RE_LINK.findall(conteudo or ""):
++        titulo = bruto.split("|", 1)[0].strip()
++        if not titulo:
++            continue
++        try:
++            slug = sanitizar_titulo_nota(titulo)
++        except ValueError:
++            continue
++        if slug not in vistos:
++            vistos.add(slug)
++            links.append(slug)
++    return links[:MAX_LINKS_POR_NOTA]
++
++
++def _ler_conteudo_nota(caminho: Path) -> str:
++    try:
++        return caminho.read_text(encoding="utf-8")
++    except Exception:
++        return ""
++
++
++def backlinks_de(titulo: Any, pasta: Optional[Path] = None) -> list[str]:
++    #? Notas que linkam para `titulo` via [[titulo]] (grafo reverso simples).
++    try:
++        alvo = sanitizar_titulo_nota(titulo)
++    except ValueError:
++        return []
++    base = _resolver_pasta_notas(pasta)
++    reversos: list[str] = []
++    for arq in sorted(base.glob("*.md"), key=lambda p: p.name.lower()):
++        if not arq.is_file() or arq.stem == alvo:
++            continue
++        if alvo in extrair_links(_ler_conteudo_nota(arq)):
++            reversos.append(arq.stem)
++    return reversos
++
++
++def _bloco_backlinks(slug: str, pasta: Optional[Path] = None) -> str:
++    reversos = backlinks_de(slug, pasta=pasta)
++    if not reversos:
++        return ""
++    itens = "\n".join(f"- [[{r}]]" for r in reversos)
++    return f"\n\n---\n**Notas que linkam para ca:**\n{itens}"
++
++
++def _links_quebrados(links: list[str], pasta: Optional[Path] = None) -> list[str]:
++    base = _resolver_pasta_notas(pasta)
++    return [link for link in links if not (base / f"{link}.md").is_file()]
++
++
+ def titulos_notas(pasta: Optional[Path] = None) -> list[str]:
+-    #? Lista os títulos (sem .md) disponíveis para o planejador do laco.py.
++    #? Lista os titulos (sem .md) disponiveis para o planejador do laco.py.
+     base = _resolver_pasta_notas(pasta)
+     titulos: list[str] = []
+ 
+@@ -69,23 +143,26 @@ def titulos_notas(pasta: Optional[Path] = None) -> list[str]:
+ 
+     return titulos
+ 
+-def ler_nota(args: dict[str, Any], entrada_usuario: str = "") -> ResultadoFerramenta:
++
++def ler_nota(
++    args: dict[str, Any], entrada_usuario: str = "", _pasta: Optional[Path] = None
++) -> ResultadoFerramenta:
+     _ = entrada_usuario
+-    pasta_override = args.get("_pasta_notas")
++    pasta_override = _pasta
+     titulo_raw = args.get("titulo") or args.get("nome")
+ 
+     try:
+         slug, caminho = _caminho_nota_seguro(titulo_raw, pasta=pasta_override)
+     except ValueError as exc:
+-        return {"ok": False, "texto": f"Título inválido: {exc}"}
++        return {"ok": False, "texto": f"Titulo invalido: {exc}"}
+ 
+     if not caminho.exists() or not caminho.is_file():
+         return {
+             "ok": False,
+-            "texto": f"Nota '{slug}' não encontrada.",
++            "texto": f"Nota '{slug}' nao encontrada.",
+             "dados": {"titulo": slug},
+         }
+-    
++
+     try:
+         conteudo = caminho.read_text(encoding="utf-8")
+     except Exception as exc:
+@@ -95,28 +172,40 @@ def ler_nota(args: dict[str, Any], entrada_usuario: str = "") -> ResultadoFerram
+             "dados": {"titulo": slug},
+         }
+ 
++    links = extrair_links(conteudo)
++    reversos = backlinks_de(slug, pasta=pasta_override)
++    texto = conteudo + _bloco_backlinks(slug, pasta=pasta_override)
+     return {
+         "ok": True,
+-        "texto": conteudo,
+-        "dados": {"titulo": slug, "arquivo": str(caminho)},
++        "texto": texto,
++        "dados": {
++            "titulo": slug,
++            "arquivo": str(caminho),
++            "links": links,
++            "links_quebrados": _links_quebrados(links, pasta=pasta_override),
++            "backlinks": reversos,
++        },
+     }
+ 
+-def salvar_nota(args: dict[str, Any], entrada_usuario: str = "") -> ResultadoFerramenta:
++
++def salvar_nota(
++    args: dict[str, Any], entrada_usuario: str = "", _pasta: Optional[Path] = None
++) -> ResultadoFerramenta:
+     _ = entrada_usuario
+-    pasta_override = args.get("_pasta_notas")
++    pasta_override = _pasta
+     titulo_raw = args.get("titulo") or args.get("nome")
+     conteudo = args.get("conteudo")
+ 
+-    if not isinstance(conteudo,  str):
+-        return {"ok": False, "texto": "Conteúdo da nota deve ser texto."}
++    if not isinstance(conteudo, str):
++        return {"ok": False, "texto": "Conteudo da nota deve ser texto."}
+ 
+     if len(conteudo) > MAX_CHARS_CONTEUDO:
+-        return {"ok": False, "texto": "Conteúdo da nota excede o limite permitido."}
++        return {"ok": False, "texto": "Conteudo da nota excede o limite permitido."}
+ 
+     try:
+         slug, caminho = _caminho_nota_seguro(titulo_raw, pasta=pasta_override)
+     except ValueError as exc:
+-        return {"ok": False, "texto": f"Título inválido: {exc}"}
++        return {"ok": False, "texto": f"Titulo invalido: {exc}"}
+ 
+     modo = "atualizada" if caminho.exists() else "criada"
+ 
+@@ -129,15 +218,26 @@ def salvar_nota(args: dict[str, Any], entrada_usuario: str = "") -> ResultadoFer
+             "dados": {"titulo": slug},
+         }
+ 
++    links = extrair_links(conteudo)
+     return {
+         "ok": True,
+         "texto": f"Nota '{slug}' {modo} com sucesso.",
+-        "dados": {"titulo": slug, "arquivo": str(caminho), "modo": modo},
++        "dados": {
++            "titulo": slug,
++            "arquivo": str(caminho),
++            "modo": modo,
++            "links": links,
++            "links_quebrados": _links_quebrados(links, pasta=pasta_override),
++            "backlinks": backlinks_de(slug, pasta=pasta_override),
++        },
+     }
+ 
+-def editar_nota(args: dict[str, Any], entrada_usuario: str = "") -> ResultadoFerramenta:
++
++def editar_nota(
++    args: dict[str, Any], entrada_usuario: str = "", _pasta: Optional[Path] = None
++) -> ResultadoFerramenta:
+     _ = entrada_usuario
+-    pasta_override = args.get("_pasta_notas")
++    pasta_override = _pasta
+     titulo_raw = args.get("titulo") or args.get("nome")
+     modo = str(args.get("modo") or "substituir").strip().lower()
+     substituir_tudo = bool(args.get("substituir_tudo", False))
+@@ -145,12 +245,12 @@ def editar_nota(args: dict[str, Any], entrada_usuario: str = "") -> ResultadoFer
+     try:
+         slug, caminho = _caminho_nota_seguro(titulo_raw, pasta=pasta_override)
+     except ValueError as exc:
+-        return {"ok": False, "texto": f"Título inválido: {exc}"}
++        return {"ok": False, "texto": f"Titulo invalido: {exc}"}
+ 
+     if not caminho.exists() or not caminho.is_file():
+         return {
+             "ok": False,
+-            "texto": f"Nota '{slug}' não encontrada para editar.",
++            "texto": f"Nota '{slug}' nao encontrada para editar.",
+             "dados": {"titulo": slug},
+         }
+ 
+@@ -185,7 +285,7 @@ def editar_nota(args: dict[str, Any], entrada_usuario: str = "") -> ResultadoFer
+         if ocorrencias == 0:
+             return {
+                 "ok": False,
+-                "texto": f"Trecho não encontrado na nota '{slug}'.",
++                "texto": f"Trecho nao encontrado na nota '{slug}'.",
+                 "dados": {"titulo": slug},
+             }
+         if ocorrencias > 1 and not substituir_tudo:
+@@ -193,7 +293,7 @@ def editar_nota(args: dict[str, Any], entrada_usuario: str = "") -> ResultadoFer
+                 "ok": False,
+                 "texto": (
+                     f"Trecho aparece {ocorrencias}x em '{slug}'; "
+-                    "defina 'substituir_tudo=true' ou envie um trecho mais específico."
++                    "defina 'substituir_tudo=true' ou envie um trecho mais especifico."
+                 ),
+                 "dados": {"titulo": slug, "ocorrencias": ocorrencias},
+             }
+@@ -201,17 +301,17 @@ def editar_nota(args: dict[str, Any], entrada_usuario: str = "") -> ResultadoFer
+         contagem = -1 if substituir_tudo else 1
+         novo_texto = atual.replace(trecho_antigo, trecho_novo, contagem)
+     else:
+-        return {"ok": False, "texto": f"Modo de edição inválido: '{modo}'."}
++        return {"ok": False, "texto": f"Modo de edicao invalido: '{modo}'."}
+ 
+     if len(novo_texto) > MAX_CHARS_CONTEUDO:
+-        return {"ok": False, "texto": "Conteúdo final excede o limite permitido."}
++        return {"ok": False, "texto": "Conteudo final excede o limite permitido."}
+ 
+     try:
+         caminho.write_text(novo_texto, encoding="utf-8")
+     except Exception as exc:
+         return {
+             "ok": False,
+-            "texto": f"Erro ao salvar edição em '{slug}': {exc}",
++            "texto": f"Erro ao salvar edicao em '{slug}': {exc}",
+             "dados": {"titulo": slug},
+         }
+ 
+@@ -223,35 +323,59 @@ def editar_nota(args: dict[str, Any], entrada_usuario: str = "") -> ResultadoFer
+             "arquivo": str(caminho),
+             "modo": modo,
+             "ocorrencias": ocorrencias,
++            "links": extrair_links(novo_texto),
++            "backlinks": backlinks_de(slug, pasta=pasta_override),
+         },
+     }
+ 
+-def specs_notas() -> tuple[FerramentaSpec, FerramentaSpec, FerramentaSpec]:
++
++def specs_notas(
++    pasta: Optional[Path] = None,
++) -> tuple[FerramentaSpec, FerramentaSpec, FerramentaSpec]:
+     #? Retorna os specs prontos para registrar em RegistroFerramentas.
++    #? `pasta` (testes) e fixada via wrapper aqui, nunca via args do modelo.
++    def _com_pasta(fn):
++        if pasta is None:
++            return fn
++
++        def _wrapped(args: dict[str, Any], entrada_usuario: str = "") -> ResultadoFerramenta:
++            return fn(args, entrada_usuario, _pasta=pasta)
++
++        return _wrapped
++
+     spec_ler = FerramentaSpec(
+         nome="ler_nota",
+-        descricao="Lê o conteúdo de uma nota pessoal em Markdown pelo título.",
++        descricao=(
++            "Le uma nota em Markdown pelo titulo; devolve o conteudo com os "
++            "links [[Titulo]] e a secao de backlinks (notas que linkam para ela)."
++        ),
+         parametros={
+             "type": "object",
+             "properties": {
+-                "titulo": {"type": "string", "description": "Título da nota em data/notas/"},
++                "titulo": {"type": "string", "description": "Titulo da nota em data/notas/"},
+             },
+             "required": ["titulo"],
+         },
+-        handler=ler_nota,
++        handler=_com_pasta(ler_nota),
+     )
+     spec_salvar = FerramentaSpec(
+         nome="salvar_nota",
+-        descricao="Cria ou substitui por completo uma nota pessoal em Markdown em data/notas/.",
++        descricao=(
++            "Cria ou substitui uma nota em Markdown em data/notas/. "
++            "Para ligar notas, inclua links [[Titulo da Outra Nota]] no conteudo."
++        ),
+         parametros={
+             "type": "object",
+             "properties": {
+-                "titulo": {"type": "string", "description": "Título da nota"},
+-                "conteudo": {"type": "string", "description": "Texto em Markdown"},
++                "titulo": {"type": "string", "description": "Titulo da nota"},
++                "conteudo": {
++                    "type": "string",
++                    "description": "Texto em Markdown; use [[Titulo]] para ligar a outras notas",
++                },
+             },
+             "required": ["titulo", "conteudo"],
+         },
+-        handler=salvar_nota,
++        handler=_com_pasta(salvar_nota),
+     )
+     spec_editar = FerramentaSpec(
+         nome="editar_nota",
+@@ -259,7 +383,7 @@ def specs_notas() -> tuple[FerramentaSpec, FerramentaSpec, FerramentaSpec]:
+         parametros={
+             "type": "object",
+             "properties": {
+-                "titulo": {"type": "string", "description": "Título da nota"},
++                "titulo": {"type": "string", "description": "Titulo da nota"},
+                 "modo": {
+                     "type": "string",
+                     "enum": ["substituir", "anexar"],
+@@ -272,6 +396,6 @@ def specs_notas() -> tuple[FerramentaSpec, FerramentaSpec, FerramentaSpec]:
+             },
+             "required": ["titulo"],
+         },
+-        handler=editar_nota,
++        handler=_com_pasta(editar_nota),
+     )
+-    return spec_ler, spec_salvar, spec_editar
+\ No newline at end of file
++    return spec_ler, spec_salvar, spec_editar
+diff --git a/cromos_alfa/agente/registro_padrao.py b/cromos_alfa/agente/registro_padrao.py
+index 9ab40ae..665aefd 100644
+--- a/cromos_alfa/agente/registro_padrao.py
++++ b/cromos_alfa/agente/registro_padrao.py
+@@ -11,6 +11,7 @@ from cromos_alfa.agente.ferramentas import (
+     normalizar_resultado,
+ )
+ from cromos_alfa.agente.notas import specs_notas
++from cromos_alfa.agente.memorias_agente import spec_salvar_memoria
+ 
+ ExecutarAcaoTipadaCallback = Callable[[str, dict[str, Any], str], Any]
+ 
+@@ -70,6 +71,7 @@ def montar_registro(
+     *,
+     executar_acao_tipada: ExecutarAcaoTipadaCallback,
+     incluir_editar_nota: bool = True,
++    salvar_memoria_banco: Optional[Callable[[str, str, str, int], None]] = None,
+     linhas_config_banco: Optional[list[dict[str, Any]]] = None,
+ ) -> RegistroFerramentas:
+     #? Monta o RegistroFerramentas padrão do CROMOS_ALFA a partir do mapa de ações.
+@@ -93,6 +95,7 @@ def montar_registro(
+     registro.registrar(spec_executar_acao)
+     registro.registrar(spec_ler_nota)
+     registro.registrar(spec_salvar_nota)
++    registro.registrar(spec_salvar_memoria(salvar_memoria_banco))
+     if incluir_editar_nota:
+         registro.registrar(spec_editar_nota)
+ 
+diff --git a/cromos_alfa/nlp/chat.py b/cromos_alfa/nlp/chat.py
+index 7448924..3ee5ca9 100644
+--- a/cromos_alfa/nlp/chat.py
++++ b/cromos_alfa/nlp/chat.py
+@@ -8,6 +8,7 @@ from typing import Any, Optional
+ from urllib.parse import quote_plus
+ from cromos_alfa.agente.ferramentas import RegistroFerramentas
+ from cromos_alfa.agente.laco import rodar_laco_agente
++from cromos_alfa.agente.memorias_agente import extrair_e_salvar_fatos
+ from cromos_alfa.agente.notas import titulos_notas
+ from cromos_alfa.agente.registro_padrao import montar_registro
+ from cromos_alfa.nlp import estado
+@@ -298,11 +299,13 @@ def _registrar_evento_rt(
+ def _montar_registro_atual(
+     acoes_mapa: dict[str, Any],
+     confirmados: Optional[set[str]] = None,
++    salvar_memoria_banco: Optional[Any] = None,
+ ) -> RegistroFerramentas:
+     return montar_registro(
+         acoes_mapa,
+         executar_acao_tipada=_criar_adaptador_acao_tipada(acoes_mapa, confirmados),
+         incluir_editar_nota=True,
++        salvar_memoria_banco=salvar_memoria_banco,
+     )
+ 
+ def _processar_com_agente(
+@@ -312,7 +315,13 @@ def _processar_com_agente(
+     acoes_mapa: dict[str, dict[str, Any]],
+ ) -> str:
+     confirmados: set[str] = set()
+-    registro = _montar_registro_atual(acoes_mapa, confirmados)
++
++    def _salvar_memoria_banco(tipo: str, chave: str, fato: str, importancia: int) -> None:
++        if rt is None:
++            raise RuntimeError("runtime indisponivel")
++        rt.memorias.salvar(tipo, chave, fato, importancia)
++
++    registro = _montar_registro_atual(acoes_mapa, confirmados, _salvar_memoria_banco)
+     gerar_texto = criar_gerador_texto(temperature=0.1)
+     notas_disponiveis = titulos_notas()
+ 
+@@ -364,6 +373,20 @@ def _processar_com_agente(
+     if not (rt is not None and sessao_id):
+         salvar_historico_json(estado.historico_sessao)
+ 
++    #? Agente salva fatos novos sozinho ao fim do turno (banco ou JSON fallback).
++    #? Nunca bloqueia nem derruba a resposta ja entregue.
++    try:
++        fatos_conhecidos = buscar_memorias_ativas(rt)[:15]
++        extrair_e_salvar_fatos(
++            texto_limpo,
++            resposta_ia,
++            fatos_conhecidos,
++            gerar_texto,
++            salvar_no_banco=_salvar_memoria_banco if rt is not None else None,
++        )
++    except Exception:
++        pass
++
+     return resposta_ia
+ 
+ def _sanitizar_resposta_agente(texto: str, passos: list[dict[str, Any]] | None = None) -> str:
+@@ -529,4 +552,4 @@ def chat_process(texto_usuario: str) -> str:
+             except Exception:
+                 pass
+ 
+-        return msg_erro
+\ No newline at end of file
++        return msg_erro
