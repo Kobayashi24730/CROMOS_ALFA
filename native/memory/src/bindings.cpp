@@ -49,6 +49,7 @@ PYBIND11_MODULE(cromos_core, m) {
         .def("is_connected", &Database::isConnected)
         .def("criar_sessao", &Database::criarSessao);
 
+    
     py::class_<AcaoDefinicao>(m, "AcaoDefinicao")
         .def(py::init<>())
         .def_readwrite("id", &AcaoDefinicao::id)
@@ -57,13 +58,18 @@ PYBIND11_MODULE(cromos_core, m) {
         .def_readwrite("alvo", &AcaoDefinicao::alvo)
         .def_readwrite("requer_confirmacao", &AcaoDefinicao::requer_confirmacao)
         .def_readwrite("permitido_user", &AcaoDefinicao::permitido_user)
-        .def_readwrite("palavras_chave", &AcaoDefinicao::palavras_chave);    
+        .def_readwrite("palavras_chave", &AcaoDefinicao::palavras_chave)
+        .def_readwrite("descricao", &AcaoDefinicao::descricao)
+        .def_readwrite("categoria", &AcaoDefinicao::categoria)
+        .def_readwrite("plataforma", &AcaoDefinicao::plataforma)
+        .def_readwrite("parametros", &AcaoDefinicao::parametros);
 
     py::class_<AcaoMatch>(m, "AcaoMatch")
         .def(py::init<>())
         .def_readwrite("acao", &AcaoMatch::acao)
         .def_readwrite("score", &AcaoMatch::score)
         .def_readwrite("permitida_para_role", &AcaoMatch::permitida_para_role);
+
 
     py::class_<AcoesEngine>(m, "AcoesEngine")
         .def(py::init<Database&>(), py::arg("database"), py::keep_alive<1, 2>())
@@ -83,7 +89,18 @@ PYBIND11_MODULE(cromos_core, m) {
             py::arg("entrada_usuario"),
             py::arg("role_usuario") = "user",
             py::arg("limiar_minimo") = 0.60
+        )        
+        .def(
+            "retornar_registros_especificos",
+            &AcoesEngine::retornarRegistrosEspecificos,
+            py::arg("plataforma") = "",
+            py::arg("categoria") = "",
+            py::arg("termo") = "",
+            py::arg("role_usuario") = "user",
+            py::arg("limite") = 10
         );
+
+        
 
     py::class_<EventoRepository>(m, "EventoRepository")
         .def(py::init<Database&>(), py::arg("database"), py::keep_alive<1, 2>())
