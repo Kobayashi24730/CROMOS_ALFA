@@ -9,6 +9,7 @@ from typing import Any, Optional
 from urllib.parse import quote_plus
 from cromos_alfa.agente.ferramentas import RegistroFerramentas
 from cromos_alfa.agente.laco import rodar_laco_agente
+from cromos_alfa.agente.memorias_agente import extrair_e_salvar_fatos
 from cromos_alfa.agente.notas import titulos_notas
 from cromos_alfa.agente.registro_padrao import montar_registro
 from cromos_alfa.nlp import estado
@@ -299,11 +300,13 @@ def _registrar_evento_rt(
 def _montar_registro_atual(
     acoes_mapa: dict[str, Any],
     confirmados: Optional[set[str]] = None,
+    salvar_memoria_banco: Optional[Any] = None,
 ) -> RegistroFerramentas:
     return montar_registro(
         acoes_mapa,
         executar_acao_tipada=_criar_adaptador_acao_tipada(acoes_mapa, confirmados),
         incluir_editar_nota=True,
+        salvar_memoria_banco=salvar_memoria_banco,
     )
 
 def _processar_com_agente(
@@ -313,7 +316,13 @@ def _processar_com_agente(
     acoes_mapa: dict[str, dict[str, Any]],
 ) -> str:
     confirmados: set[str] = set()
-    registro = _montar_registro_atual(acoes_mapa, confirmados)
+
+    def _salvar_memoria_banco(tipo: str, chave: str, fato: str, importancia: int) -> None:
+        if rt is None:
+            raise RuntimeError("runtime indisponivel")
+        rt.memorias.salvar(tipo, chave, fato, importancia)
+
+    registro = _montar_registro_atual(acoes_mapa, confirmados, _salvar_memoria_banco)
     gerar_texto = criar_gerador_texto(temperature=0.1)
     notas_disponiveis = titulos_notas()
 
@@ -364,6 +373,20 @@ def _processar_com_agente(
 
     if not (rt is not None and sessao_id):
         salvar_historico_json(estado.historico_sessao)
+
+    #? Agente salva fatos novos sozinho ao fim do turno (banco ou JSON fallback).
+    #? Nunca bloqueia nem derruba a resposta ja entregue.
+    try:
+        fatos_conhecidos = buscar_memorias_ativas(rt)[:15]
+        extrair_e_salvar_fatos(
+            texto_limpo,
+            resposta_ia,
+            fatos_conhecidos,
+            gerar_texto,
+            salvar_no_banco=_salvar_memoria_banco if rt is not None else None,
+        )
+    except Exception:
+        pass
 
     return resposta_ia
 

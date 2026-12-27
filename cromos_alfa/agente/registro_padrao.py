@@ -11,6 +11,7 @@ from cromos_alfa.agente.ferramentas import (
     normalizar_resultado,
 )
 from cromos_alfa.agente.notas import specs_notas
+from cromos_alfa.agente.memorias_agente import spec_salvar_memoria
 
 ExecutarAcaoTipadaCallback = Callable[[str, dict[str, Any], str], Any]
 
@@ -70,6 +71,7 @@ def montar_registro(
     *,
     executar_acao_tipada: ExecutarAcaoTipadaCallback,
     incluir_editar_nota: bool = True,
+    salvar_memoria_banco: Optional[Callable[[str, str, str, int], None]] = None,
     linhas_config_banco: Optional[list[dict[str, Any]]] = None,
 ) -> RegistroFerramentas:
     #? Monta o RegistroFerramentas padrão do CROMOS_ALFA a partir do mapa de ações.
@@ -93,6 +95,7 @@ def montar_registro(
     registro.registrar(spec_executar_acao)
     registro.registrar(spec_ler_nota)
     registro.registrar(spec_salvar_nota)
+    registro.registrar(spec_salvar_memoria(salvar_memoria_banco))
     if incluir_editar_nota:
         registro.registrar(spec_editar_nota)
 

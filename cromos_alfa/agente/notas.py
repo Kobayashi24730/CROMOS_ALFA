@@ -6,12 +6,21 @@ from typing import Any, Optional
 
 from cromos_alfa.agente.ferramentas import FerramentaSpec, ResultadoFerramenta
 
-PASTA_NOTAS_PADRAO = Path("data/notas")
+def _pasta_notas_padrao() -> Path:
+    #? Ancorada na raiz do projeto (BASE_DIR/data/notas), nao no cwd do processo.
+    try:
+        from cromos_alfa.nlp.config import DATA_DIR
+        return DATA_DIR / "notas"
+    except Exception:
+        return Path(__file__).resolve().parents[2] / "data" / "notas"
+
+PASTA_NOTAS_PADRAO = _pasta_notas_padrao()
 MAX_CHARS_TITULO = 80
 MAX_CHARS_CONTEUDO = 50_000
+MAX_LINKS_POR_NOTA = 50
 
-#! hoje ler_nota, salvar_nota e editar_nota aceitam args.get("_pasta_notas"), para testes funciona bem mas para produção e bom garantir que o planejador não consiga injetar _pasta_notas via args(ou só aceitar via functools.partial / wrapper no registro)
-
+#? _pasta_notas NAO vem de args (o planejador nao pode injetar caminho);
+#? so via wrapper em specs_notas(pasta=...) / parametro _pasta dos handlers.
 def _resolver_pasta_notas(pasta: Optional[Path] = None) -> Path:
     base = Path(pasta) if pasta is not None else PASTA_NOTAS_PADRAO
     resolvida = base.resolve()
@@ -54,6 +63,57 @@ def _caminho_nota_seguro(titulo: Any, pasta: Optional[Path] = None) -> tuple[str
 
     return slug, destino
 
+_RE_LINK = re.compile(r"\[\[([^\]\n]{1,120})\]\]")
+
+def extrair_links(conteudo: str) -> list[str]:
+    #? Extrai links [[Titulo]] (com alias [[Titulo|texto]] -> guarda o titulo).
+    links: list[str] = []
+    vistos: set[str] = set()
+    for bruto in _RE_LINK.findall(conteudo or ""):
+        titulo = bruto.split("|", 1)[0].strip()
+        if not titulo:
+            continue
+        try:
+            slug = sanitizar_titulo_nota(titulo)
+        except ValueError:
+            continue
+        if slug not in vistos:
+            vistos.add(slug)
+            links.append(slug)
+    return links[:MAX_LINKS_POR_NOTA]
+
+def _ler_conteudo_nota(caminho: Path) -> str:
+    try:
+        return caminho.read_text(encoding="utf-8")
+    except Exception:
+        return ""
+
+def backlinks_de(titulo: Any, pasta: Optional[Path] = None) -> list[str]:
+    #? Notas que linkam para `titulo` via [[titulo]] (grafo reverso simples).
+    try:
+        alvo = sanitizar_titulo_nota(titulo)
+    except ValueError:
+        return []
+    base = _resolver_pasta_notas(pasta)
+    reversos: list[str] = []
+    for arq in sorted(base.glob("*.md"), key=lambda p: p.name.lower()):
+        if not arq.is_file() or arq.stem == alvo:
+            continue
+        if alvo in extrair_links(_ler_conteudo_nota(arq)):
+            reversos.append(arq.stem)
+    return reversos
+
+def _bloco_backlinks(slug: str, pasta: Optional[Path] = None) -> str:
+    reversos = backlinks_de(slug, pasta=pasta)
+    if not reversos:
+        return ""
+    itens = "\n".join(f"- [[{r}]]" for r in reversos)
+    return f"\n\n---\n**Notas que linkam para ca:**\n{itens}"
+
+def _links_quebrados(links: list[str], pasta: Optional[Path] = None) -> list[str]:
+    base = _resolver_pasta_notas(pasta)
+    return [link for link in links if not (base / f"{link}.md").is_file()]
+
 def titulos_notas(pasta: Optional[Path] = None) -> list[str]:
     #? Lista os títulos (sem .md) disponíveis para o planejador do laco.py.
     base = _resolver_pasta_notas(pasta)
@@ -69,9 +129,11 @@ def titulos_notas(pasta: Optional[Path] = None) -> list[str]:
 
     return titulos
 
-def ler_nota(args: dict[str, Any], entrada_usuario: str = "") -> ResultadoFerramenta:
+def ler_nota(
+    args: dict[str, Any], entrada_usuario: str = "", _pasta: Optional[Path] = None
+) -> ResultadoFerramenta:
     _ = entrada_usuario
-    pasta_override = args.get("_pasta_notas")
+    pasta_override = _pasta
     titulo_raw = args.get("titulo") or args.get("nome")
 
     try:
@@ -95,19 +157,30 @@ def ler_nota(args: dict[str, Any], entrada_usuario: str = "") -> ResultadoFerram
             "dados": {"titulo": slug},
         }
 
+    links = extrair_links(conteudo)
+    reversos = backlinks_de(slug, pasta=pasta_override)
+    texto = conteudo + _bloco_backlinks(slug, pasta=pasta_override)
     return {
         "ok": True,
-        "texto": conteudo,
-        "dados": {"titulo": slug, "arquivo": str(caminho)},
+        "texto": texto,
+        "dados": {
+            "titulo": slug,
+            "arquivo": str(caminho),
+            "links": links,
+            "links_quebrados": _links_quebrados(links, pasta=pasta_override),
+            "backlinks": reversos,
+        },
     }
 
-def salvar_nota(args: dict[str, Any], entrada_usuario: str = "") -> ResultadoFerramenta:
+def salvar_nota(
+    args: dict[str, Any], entrada_usuario: str = "", _pasta: Optional[Path] = None
+) -> ResultadoFerramenta:
     _ = entrada_usuario
-    pasta_override = args.get("_pasta_notas")
+    pasta_override = _pasta
     titulo_raw = args.get("titulo") or args.get("nome")
     conteudo = args.get("conteudo")
 
-    if not isinstance(conteudo,  str):
+    if not isinstance(conteudo, str):
         return {"ok": False, "texto": "Conteúdo da nota deve ser texto."}
 
     if len(conteudo) > MAX_CHARS_CONTEUDO:
@@ -129,15 +202,25 @@ def salvar_nota(args: dict[str, Any], entrada_usuario: str = "") -> ResultadoFer
             "dados": {"titulo": slug},
         }
 
+    links = extrair_links(conteudo)
     return {
         "ok": True,
         "texto": f"Nota '{slug}' {modo} com sucesso.",
-        "dados": {"titulo": slug, "arquivo": str(caminho), "modo": modo},
+        "dados": {
+            "titulo": slug,
+            "arquivo": str(caminho),
+            "modo": modo,
+            "links": links,
+            "links_quebrados": _links_quebrados(links, pasta=pasta_override),
+            "backlinks": backlinks_de(slug, pasta=pasta_override),
+        },
     }
 
-def editar_nota(args: dict[str, Any], entrada_usuario: str = "") -> ResultadoFerramenta:
+def editar_nota(
+    args: dict[str, Any], entrada_usuario: str = "", _pasta: Optional[Path] = None
+) -> ResultadoFerramenta:
     _ = entrada_usuario
-    pasta_override = args.get("_pasta_notas")
+    pasta_override = _pasta
     titulo_raw = args.get("titulo") or args.get("nome")
     modo = str(args.get("modo") or "substituir").strip().lower()
     substituir_tudo = bool(args.get("substituir_tudo", False))
@@ -223,14 +306,32 @@ def editar_nota(args: dict[str, Any], entrada_usuario: str = "") -> ResultadoFer
             "arquivo": str(caminho),
             "modo": modo,
             "ocorrencias": ocorrencias,
+            "links": extrair_links(novo_texto),
+            "backlinks": backlinks_de(slug, pasta=pasta_override),
         },
     }
 
-def specs_notas() -> tuple[FerramentaSpec, FerramentaSpec, FerramentaSpec]:
+def specs_notas(
+    pasta: Optional[Path] = None,
+) -> tuple[FerramentaSpec, FerramentaSpec, FerramentaSpec]:
     #? Retorna os specs prontos para registrar em RegistroFerramentas.
+    #? `pasta` (testes) e fixada via wrapper aqui, nunca via args do modelo.
+    
+    def _com_pasta(fn):
+        if pasta is None:
+            return fn
+
+        def _wrapped(args: dict[str, Any], entrada_usuario: str = "") -> ResultadoFerramenta:
+            return fn(args, entrada_usuario, _pasta=pasta)
+
+        return _wrapped
+    
     spec_ler = FerramentaSpec(
         nome="ler_nota",
-        descricao="Lê o conteúdo de uma nota pessoal em Markdown pelo título.",
+        descricao=(
+            "Le uma nota em Markdown pelo titulo; devolve o conteudo com os "
+            "links [[Titulo]] e a secao de backlinks (notas que linkam para ela)."
+        ),
         parametros={
             "type": "object",
             "properties": {
@@ -238,20 +339,26 @@ def specs_notas() -> tuple[FerramentaSpec, FerramentaSpec, FerramentaSpec]:
             },
             "required": ["titulo"],
         },
-        handler=ler_nota,
+        handler=_com_pasta(ler_nota),
     )
     spec_salvar = FerramentaSpec(
         nome="salvar_nota",
-        descricao="Cria ou substitui por completo uma nota pessoal em Markdown em data/notas/.",
+        descricao=(
+            "Cria ou substitui uma nota em Markdown em data/notas/. ",
+            "Para ligar notas, inclua links [[Titulo da Outra Nota]] no conteudo.",
+        ),
         parametros={
             "type": "object",
             "properties": {
-                "titulo": {"type": "string", "description": "Título da nota"},
-                "conteudo": {"type": "string", "description": "Texto em Markdown"},
+                "titulo": {"type": "string", "description": "Titulo da nota"},
+                "conteudo": {
+                    "type": "string",
+                    "description": "Texto em Markdown; use [[Titulo]] para ligar a outras notas",
+                },
             },
             "required": ["titulo", "conteudo"],
         },
-        handler=salvar_nota,
+        handler = _com_pasta(editar_nota),
     )
     spec_editar = FerramentaSpec(
         nome="editar_nota",
@@ -259,7 +366,7 @@ def specs_notas() -> tuple[FerramentaSpec, FerramentaSpec, FerramentaSpec]:
         parametros={
             "type": "object",
             "properties": {
-                "titulo": {"type": "string", "description": "Título da nota"},
+                "titulo": {"type": "string", "description": "Titulo da nota"},
                 "modo": {
                     "type": "string",
                     "enum": ["substituir", "anexar"],
@@ -272,6 +379,6 @@ def specs_notas() -> tuple[FerramentaSpec, FerramentaSpec, FerramentaSpec]:
             },
             "required": ["titulo"],
         },
-        handler=editar_nota,
+        handler=_com_pasta(editar_nota),
     )
     return spec_ler, spec_salvar, spec_editar
