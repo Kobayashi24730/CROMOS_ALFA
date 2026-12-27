@@ -11,7 +11,9 @@ from cromos_alfa.agente.ferramentas import (
     ResultadoFerramenta,
 )
 from cromos_alfa.agente.mensagens_agente import (
+    SYSTEM_REPLANEJADOR,
     SYSTEM_PLANEJADOR,
+    montar_prompt_replanejamento,
     montar_prompt_planejamento,
 )
 
@@ -25,6 +27,7 @@ class ResultadoLaco:
     passos_executados: list[dict[str, Any]] = field(default_factory=list)
     erros_seguidos: int = 0
     abortado_por_erro: bool = False
+    replans: int = 0
 
 
 def _extrair_json_plano(texto: str) -> list[dict[str, Any]]:
@@ -67,6 +70,54 @@ def _emitir_evento(
 
 def _normalizar_gatilho(nome: str) -> str:
     return re.sub(r"\s+", " ", nome.replace("_", " ")).strip().upper()
+
+def _resolver_gatilho_candidato(
+    candidato_norm: str,
+    mapa_gatilhos: dict[str, str],
+) -> Optional[str]:
+    #? Correspondência exata primeiro (comportamento atual).
+    if candidato_norm in mapa_gatilhos:
+        return mapa_gatilhos[candidato_norm]
+
+    cand = candidato_norm.split()
+    if not cand:
+        return None
+
+    #? Tolerância por prefixo de tokens para variações típicas do planejador
+    #? (ex.: "PESQUISAR_NO_YOUTUBE_COM_TERMO" -> "PESQUISAR_NO_YOUTUBE").
+    #? Só vale relação de prefixo; gatilho inventado sem prefixo conhecido
+    #? (ex.: "ABRIR_YOUTUBE_RESULTADO") continua inválido.
+    melhor: Optional[str] = None
+    melhor_len = 0
+    for norm, raw in mapa_gatilhos.items():
+        known = norm.split()
+        if len(cand) > len(known) and cand[:len(known)] == known:
+            if len(known) > melhor_len:
+                melhor, melhor_len = raw, len(known)
+        elif len(known) > len(cand) >= 2 and known[:len(cand)] == cand:
+            if len(cand) > melhor_len:
+                melhor, melhor_len = raw, len(cand)
+    return melhor
+
+def _eh_erro_de_confirmacao(texto_res: str) -> bool:
+    t = (texto_res or "").lower()
+    return "confirma" in t and ("cancelad" in t or "necess" in t)
+
+def _filtrar_passos_replan(
+    passos: list[dict[str, Any]],
+    gatilhos_vistos: set[tuple[str, str]],
+    tentativas_restantes: int,
+) -> list[dict[str, Any]]:
+    #? O replan só pode trazer passos NOVOS (gatilho+termo não executado),
+    #? senão o modelo entra em loop repetindo o passo que falhou.
+    uteis: list[dict[str, Any]] = []
+    for passo in passos:
+        cand = _normalizar_gatilho(str(passo.get("gatilho") or passo.get("ferramenta") or ""))
+        termo = str(passo.get("termo") or passo.get("query") or passo.get("busca") or "").strip().lower()
+        if cand and (cand, termo) in gatilhos_vistos:
+            continue
+        uteis.append(passo)
+    return uteis[: max(0, tentativas_restantes)]
 
 def _resolver_gatilho_candidato(
     candidato_norm: str,
@@ -211,6 +262,7 @@ def rodar_laco_agente(
     confirmar: Optional[ConfirmadorCallback] = None,
     max_rodadas: int = 3,
     max_erros_seguidos: int = 3,
+    max_replans: int = 2,
 ) -> ResultadoLaco:
     gatilhos_ativos = registro.gatilhos_ativos()
     notas_lista = list(titulos_notas or [])
@@ -229,8 +281,13 @@ def rodar_laco_agente(
     abortado_por_erro = False
     gatilhos_vistos: set[tuple[str, str]] = set()
     pesquisa_ja_executada = False
+    replans = 0
+    fila: list[dict[str, Any]] == list(plano)
+    rodada = 0
 
-    for rodada, passo in enumerate(plano, start=1):
+    while fila:
+        passo = fila.pop(0)
+        rodada += 1
         gatilho_candidato = _normalizar_gatilho(
             str(passo.get("gatilho") or passo.get("ferramenta") or "")
         )
@@ -307,6 +364,42 @@ def rodar_laco_agente(
             erros_seguidos = 0
         else:
             erros_seguidos += 1
+            #? Devolve o erro ao modelo para ele corrigir o passo (replan).
+            #? Sem correção possível ou sem tentativas: mantém a trava atual
+            #? de abortar após max_erros_seguidos erros seguidos.
+            if (
+                replans < max_replans
+                and erros_seguidos < max_erros_seguidos
+                and not _eh_erro_de_confirmacao(texto_res)
+            ):
+                replans += 1
+                prompt_replan = montar_prompt_replanejamento(
+                    entrada_usuario=entrada_usuario,
+                    gatilhos_ativos=gatilhos_ativos,
+                    titulos_notas=notas_lista,
+                    historico_passos=historico_passos,
+                    erro_atual={
+                        "rodada": rodada,
+                        "ferramenta": ferramenta,
+                        "args": args_log,
+                        "ok": False,
+                        "texto": texto_res,
+                    },
+                    tentativas_restantes=max_replans - replans + 1,
+                )
+                try:
+                    bruto_plano = gerar_texto(SYSTEM_REPLANEJADOR, prompt_replan)
+                    novos = _filtrar_passos_replan(
+                        _extrair_json_plano(bruto_plano),
+                        gatilhos_vistos,
+                        tentativas_restantes=max_replans - replans + 1
+                    )
+                except Exception:
+                    novos = []
+                if novos:
+                    #? Correção tem prioridade sobre o restante do plano antigo.
+                    fila = novos + fila
+                    continue
             if erros_seguidos >= max_erros_seguidos:
                 abortado_por_erro = True
                 break
@@ -321,6 +414,7 @@ def rodar_laco_agente(
         {
             "pedido": entrada_usuario,
             "abortado_por_erro": abortado_por_erro,
+            "replans": replans,
             "resultados": contexto_modelo,
         },
         ensure_ascii=False,
@@ -345,6 +439,7 @@ def rodar_laco_agente(
             "resultado_json": {
                 "total_passos": len(historico_passos),
                 "abortado_por_erro": abortado_por_erro,
+                "replans": replans,
             },
             "sucesso": not abortado_por_erro,
         }
@@ -355,4 +450,5 @@ def rodar_laco_agente(
         passos_executados=historico_passos,
         erros_seguidos=erros_seguidos,
         abortado_por_erro=abortado_por_erro,
+        replans=replans,
     )

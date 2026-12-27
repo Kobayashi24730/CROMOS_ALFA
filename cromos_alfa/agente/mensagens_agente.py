@@ -1,3 +1,19 @@
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any, Callable, Optional
+from cromos_alfa.agente.ferramentas import FerramentaSpec, ResultadoFerramenta
+
+MAX_CHARS_FATO = 500
+MAX_CHARS_CHAVE = 60
+MAX_FATOS_POR_TURNO = 5
+IMPORTANCIA_PADRAO = 3
+
+SalvarMemoriaCallback = Callable[[str, str, str, int], None]
+GerarTextoCallback = Callable[[str, str], str]
+
 SYSTEM_PLANEJADOR = """
 Você é o planejador do CROMOS_ALFA (assistente pessoal local).
 Decomponha o pedido do usuário em passos curtos e ordenados.
@@ -33,6 +49,10 @@ REGRAS DE SELEÇÃO DE FERRAMENTAS:
 - Não invente ações complementares.
 """
 
+def _normalizar_chave(valor: Any) -> str:
+    texto = str(valor or "").strip().lower()
+    texto = re.sub("[^\w-]+", "_", texto, flags=re.UNICODE).strip("_- ")
+    return texto[:MAX_CHARS_CHAVE]
 
 def montar_prompt_planejamento(
     entrada_usuario: str,
