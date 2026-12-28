@@ -36,6 +36,20 @@ def carregar_modulo_cromos(raiz_projeto: Optional[Path] = None):
 
     return cc
 
+def _serializar_json(valor: Any) -> str:
+    if valor is None:
+        return "{}"
+    if isinstance(valor, str):
+        try:
+            json.loads(valor)
+            return valor
+        except Exception:
+            return json.dumps({"valor": valor}, ensure_ascii=False)
+
+    try:
+        return json.dumps(valor, ensure_ascii=False, default=str)
+    except Exception:
+        return json.dumps({"valor": str(valor)}, ensure_ascii=False)
 
 class CromosRuntime:
     def __init__(
