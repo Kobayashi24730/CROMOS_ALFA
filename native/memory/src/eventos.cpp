@@ -70,3 +70,42 @@ void EventoRepository::adicionarFeedback(
 
     txn.commit();
 };
+
+long long EventoRepository::registrar_completo(
+    const std::string& entrada,
+    const std::string& resposta,
+    const std::string& acao,
+    bool sucesso,
+    const std::string& ferramenta,
+    const std::string& argumentos_json,
+    const std::string& resultado_json
+) {
+    pqxx::work txn(db.getConnection());
+
+    const std::string ferramenta_efetiva = ferramenta.empty() ? (acao == "nenhuma" ? "" : acao) : ferramenta;
+    const std::string args_efetivos = argumentos_json.empty() ? "{}" : argumentos_json;
+    const std::string res_efetivos = resultado_json.empty() ? "{}" : resultado_json;
+
+    auto row = txn.exec(
+        "INSERT INTO public.eventos_execucao ("
+        "    entrada, resposta, acao, sucesso, "
+        "    ferramenta, argumentos_json, resultado_json"
+        ") VALUES ("
+        "    $1, $2, $3, $4, "
+        "    NULLIF($5, ''), $6::jsonb, $7::jsonb"
+        ") "
+        "RETURNING id",
+        pqxx::params{
+            entrada,
+            resposta,
+            acao,
+            sucesso,
+            ferramenta_efetiva,
+            args_efetivos,
+            res_efetivos
+        }
+    ).one_row();
+
+    txn.commit();
+    return row[0].as<long long>();
+}

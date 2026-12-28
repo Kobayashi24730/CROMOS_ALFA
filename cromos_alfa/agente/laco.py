@@ -445,6 +445,7 @@ def rodar_laco_agente(
                 "total_passos": len(historico_passos),
                 "abortado_por_erro": abortado_por_erro,
                 "replans": replans,
+                "passos": historico_passos,
             },
             "sucesso": not abortado_por_erro,
         }

@@ -25,4 +25,14 @@ class EventoRepository {
             long long id,
             const std::string& feedback
         );
+
+        long long registrar_completo(
+            const std::string& entrada,
+            const std::string& resposta,
+            const std::string& acao,
+            bool sucesso,
+            const std::string& ferramenta = "",
+            const std::string& argumentos_json = "{}",
+            const std::string& resultado_json = "{}"
+        );
 };

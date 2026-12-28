@@ -121,6 +121,17 @@ PYBIND11_MODULE(cromos_core, m) {
             &EventoRepository::adicionarFeedback,
             py::arg("id"),
             py::arg("feedback")
+        )
+        .def(
+            "registrar_completo",
+            &EventoRepository::registrar_completo,
+            py::arg("entrada"),
+            py::arg("resposta"),
+            py::arg("acao"),
+            py::arg("sucesso"),
+            py::arg("ferramenta") = "",
+            py::arg("argumentos_json") = "{}",
+            py::arg("resultado_json") = "{}"
         );
 
     py::class_<Memoria>(m, "Memoria")

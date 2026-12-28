@@ -268,8 +268,8 @@ def _registrar_evento_rt(
 
     args_obj = evento.get("argumentos_json")
     res_obj = evento.get("resultado_json")
-    args_json = json.dumps(args_obj, ensure_ascii=False) if args_obj is not None else None
-    res_json = json.dumps(res_obj, ensure_ascii=False) if res_obj is not None else None
+    args_json = json.dumps(args_obj, ensure_ascii=False, default=str) if args_obj is not None else None
+    res_json = json.dumps(res_obj, ensure_ascii=False, default=str) if res_obj is not None else None
 
     try:
         evento_id = rt.finalizar_resposta(

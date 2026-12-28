@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 from pathlib import Path
@@ -8,6 +9,25 @@ MSYS_UCRT64_BIN = os.getenv(
     r"C:\msys64\ucrt64\bin",
 )
 _DLL_HANDLES = []
+
+
+def _serializar_json(valor: Any) -> str:
+    if valor is None:
+        return "{}"
+    if isinstance(valor, str):
+        texto = valor.strip()
+        if not texto:
+            return "{}"
+        try:
+            json.loads(texto)
+            return texto
+        except Exception:
+            return json.dumps({"valor": valor}, ensure_ascii=False)
+    try:
+        return json.dumps(valor, ensure_ascii=False, default=str)
+    except Exception:
+        return "{}"
+
 
 def carregar_modulo_cromos(raiz_projeto: Optional[Path] = None):
     if raiz_projeto is None:
@@ -36,20 +56,6 @@ def carregar_modulo_cromos(raiz_projeto: Optional[Path] = None):
 
     return cc
 
-def _serializar_json(valor: Any) -> str:
-    if valor is None:
-        return "{}"
-    if isinstance(valor, str):
-        try:
-            json.loads(valor)
-            return valor
-        except Exception:
-            return json.dumps({"valor": valor}, ensure_ascii=False)
-
-    try:
-        return json.dumps(valor, ensure_ascii=False, default=str)
-    except Exception:
-        return json.dumps({"valor": str(valor)}, ensure_ascii=False)
 
 class CromosRuntime:
     def __init__(
@@ -59,8 +65,8 @@ class CromosRuntime:
     ):
         self.cc = carregar_modulo_cromos(raiz_projeto)
 
-        # Usa o construtor sem argumentos para o C++ resolver DATABASE_URL via env_loader.hpp,
-        # mantendo conn_str apenas como override explícito quando fornecido.
+        #? Usa o construtor sem argumentos para o C++ resolver DATABASE_URL via env_loader.hpp,
+        #? mantendo conn_str apenas como override explícito quando fornecido.
         if conn_str:
             self.db = self.cc.Database(conn_str)
         else:
@@ -104,57 +110,6 @@ class CromosRuntime:
             "memorias": memorias_ativas,
             "match_acao": match,
         }
-    
-    def _enriquecer_evento_execucao(
-        self,
-        evento_id: int,
-        ferramenta: str,
-        argumentos: Any,
-        resultado: Any,
-    ) -> None:
-        if not evento_id:
-            return
-
-        database_url = os.getenv("DATABASE_URL", "").strip()
-        if not database_url:
-            return
-
-        args_json = _serializar_json(argumentos)
-        res_json = _serializar_json(resultado)
-        ferramenta_limpa = (ferramenta or "").strip()
-
-        sql = """
-            UPDATE public.eventos_execucao
-            SET
-                ferramenta = COALESCE(NULLIF(%s, ''), ferramenta),
-                argumentos_json = %s::jsonb,
-                resultado_json = %s::jsonb
-            WHERE id = %s
-        """
-
-        try:
-            import psycopg #? psycopg3
-
-            with psycopg.connect(database_url) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(sql, (ferramenta_limpa, args_json, res_json, evento_id))
-                conn.commit()
-            return
-        except ImportError:
-            pass
-        except Exception:
-            return
-
-        try:
-            import psycopg2  #? psycopg2
-
-            with psycopg2.connect(database_url) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(sql, (ferramenta_limpa, args_json, res_json, evento_id))
-                conn.commit()
-        except Exception:
-            #? Não derruba o fluxo principal se o complemento de telemetria falhar
-            pass
 
     def finalizar_resposta(
         self,
@@ -168,19 +123,27 @@ class CromosRuntime:
         resultado: Any = None,
     ) -> int:
         self.mensagens.salvar(sessao_id, "assistant", resposta_ia, "texto")
+
+        ferramenta_efetiva = (
+            ferramenta.strip()
+            if isinstance(ferramenta, str) and ferramenta.strip()
+            else ("" if acao_disparada == "nenhuma" else acao_disparada)
+        )
+
         if hasattr(self.eventos, "registrar_completo"):
-            evento_id = self.eventos.registrar_completo(
-                entrada_usuario,
-                resposta_ia,
-                acao_disparada,
-                sucesso,
-                ferramenta or acao_disparada,
-                _serializar_json(argumentos),
-                _serializar_json(resultado),
+            return int(
+                self.eventos.registrar_completo(
+                    entrada_usuario,
+                    resposta_ia,
+                    acao_disparada,
+                    sucesso,
+                    ferramenta_efetiva,
+                    _serializar_json(argumentos),
+                    _serializar_json(resultado),
+                )
             )
-            return int(evento_id)
-        
-        evento_id = int(
+
+        return int(
             self.eventos.registrar(
                 entrada_usuario,
                 resposta_ia,
@@ -188,14 +151,6 @@ class CromosRuntime:
                 sucesso,
             )
         )
-
-        self._enriquecer_evento_execucao(
-            evento_id=evento_id,
-            ferramenta=ferramenta or ("" if acao_disparada == "nenhuma" else acao_disparada),
-            argumentos=argumentos,
-            resultado=resultado,
-        )
-        return evento_id
 
     def status_db(self) -> dict[str, Any]:
         try:
