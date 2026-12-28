@@ -90,6 +90,57 @@ class CromosRuntime:
             "memorias": memorias_ativas,
             "match_acao": match,
         }
+    
+    def _enriquecer_evento_execucao(
+        self,
+        evento_id: int,
+        ferramenta: str,
+        argumentos: Any,
+        resultado: Any,
+    ) -> None:
+        if not evento_id:
+            return
+
+        database_url = os.getenv("DATABASE_URL", "").strip()
+        if not database_url:
+            return
+
+        args_json = _serializar_json(argumentos)
+        res_json = _serializar_json(resultado)
+        ferramenta_limpa = (ferramenta or "").strip()
+
+        sql = """
+            UPDATE public.eventos_execucao
+            SET
+                ferramenta = COALESCE(NULLIF(%s, ''), ferramenta),
+                argumentos_json = %s::jsonb,
+                resultado_json = %s::jsonb
+            WHERE id = %s
+        """
+
+        try:
+            import psycopg #? psycopg3
+
+            with psycopg.connect(database_url) as conn:
+                with conn.cursor() as cur:
+                    cur.execute(sql, (ferramenta_limpa, args_json, res_json, evento_id))
+                conn.commit()
+            return
+        except ImportError:
+            pass
+        except Exception:
+            return
+
+        try:
+            import psycopg2  #? psycopg2
+
+            with psycopg2.connect(database_url) as conn:
+                with conn.cursor() as cur:
+                    cur.execute(sql, (ferramenta_limpa, args_json, res_json, evento_id))
+                conn.commit()
+        except Exception:
+            #? Não derruba o fluxo principal se o complemento de telemetria falhar
+            pass
 
     def finalizar_resposta(
         self,
@@ -98,14 +149,39 @@ class CromosRuntime:
         resposta_ia: str,
         acao_disparada: str = "nenhuma",
         sucesso: bool = True,
+        ferramenta: Optional[str] = None,
+        argumentos: Any = None,
+        resultado: Any = None,
     ) -> int:
         self.mensagens.salvar(sessao_id, "assistant", resposta_ia, "texto")
-        return self.eventos.registrar(
-            entrada_usuario,
-            resposta_ia,
-            acao_disparada,
-            sucesso,
+        if hasattr(self.eventos, "registrar_completo"):
+            evento_id = self.eventos.registrar_completo(
+                entrada_usuario,
+                resposta_ia,
+                acao_disparada,
+                sucesso,
+                ferramenta or acao_disparada,
+                _serializar_json(argumentos),
+                _serializar_json(resultado),
+            )
+            return int(evento_id)
+        
+        evento_id = int(
+            self.eventos.registrar(
+                entrada_usuario,
+                resposta_ia,
+                acao_disparada,
+                sucesso,
+            )
         )
+
+        self._enriquecer_evento_execucao(
+            evento_id=evento_id,
+            ferramenta=ferramenta or ("" if acao_disparada == "nenhuma" else acao_disparada),
+            argumentos=argumentos,
+            resultado=resultado,
+        )
+        return evento_id
 
     def status_db(self) -> dict[str, Any]:
         try:
