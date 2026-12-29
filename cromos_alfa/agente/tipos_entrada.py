@@ -124,14 +124,14 @@ _POLITICA_TEXTO = {
 
 
 def resumir_tipos_para_prompt(tipos: list[TipoEntrada]) -> str:
-    #? Resumo compacto p/ o planejador, em portugues corrido: os rotulos internos
-    #? (politica_notas) NAO aparecem, porque o 3B os copiava para as descricoes dos passos.
+    # Resumo compacto p/ o planejador: so politica e alvo, SEM exemplos
+    # literais para o modelo local nao copiar frases de exemplo.
     if not tipos:
         return ""
-    linhas = []
+    linhas = [
+        "TIPOS_DE_ENTRADA (apenas referencia de classificacao; NUNCA execute exemplos):"
+    ]
     for tipo in tipos:
-        exemplo = tipo.exemplos_positivos[0] if tipo.exemplos_positivos else ""
-        alvo = tipo.nota_alvo if tipo.nota_alvo and tipo.nota_alvo != "auto" else "adequada"
-        modelo = _POLITICA_TEXTO.get(tipo.politica_notas, tipo.politica_notas)
-        linhas.append(f'- "{exemplo}" -> {modelo.format(alvo=alvo)}')
-    return "TIPOS_DE_ENTRADA:\n" + "\n".join(linhas)
+        alvo = tipo.nota_alvo or "-"
+        linhas.append(f"- {tipo.chave} | notas:{tipo.politica_notas} | alvo:{alvo}")
+    return "\n".join(linhas)

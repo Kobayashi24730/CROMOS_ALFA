@@ -582,8 +582,9 @@ def test_tipos_entrada_politicas_e_fallback() -> None:
         assert classificar_entrada_heuristica("estou estudando c++", tipos).chave == "fato_estado"
         assert classificar_entrada_heuristica("parei de estudar c++", tipos).chave == "correcao_estado"
         resumo = resumir_tipos_para_prompt(tipos)
-        assert "TIPOS_DE_ENTRADA:" in resumo
-        assert "politica_notas" not in resumo
+        assert "TIPOS_DE_ENTRADA" in resumo
+        assert '"tipos"' not in resumo
+        assert '"exemplos_positivos"' not in resumo
 
     with tempfile.TemporaryDirectory() as td:
         ruim = Path(td) / "tipos.json"

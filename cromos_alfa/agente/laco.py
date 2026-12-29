@@ -98,8 +98,26 @@ def _defaults_por_tipo(entrada_usuario: str) -> dict[str, Any]:
         return {}
     padroes: dict[str, Any] = {}
     alvo = (tipo.nota_alvo or "").strip()
-    if alvo and alvo.lower() not in ("auto", "-") and "{" not in alvo:
-        padroes["titulo"] = alvo
+    if alvo and alvo.lower() not in ("auto", "-"):
+        # Resolve placeholders como "estudo/{topico}.md": o topico sai da
+        # propria frase (ex.: "estou estudando c++ agora" -> "c++").
+        if "{" in alvo:
+            m = re.search(
+                r"(?:estudando|estudo de|cursando|aprendendo)\s+(.+?)(?:\s+agora|\s+hoje)?\s*$",
+                (entrada_usuario or "").strip(), flags=re.IGNORECASE,
+            )
+            topico = (m.group(1).strip(" .!?") if m else "")
+            alvo = re.sub(r"\{[a-z_]+\}", topico, alvo) if topico else ""
+            alvo = re.sub(r"\.md$", "", alvo.strip(), flags=re.IGNORECASE)
+        if alvo and "{" not in alvo:
+            # Titulo de nota nao carrega caminho: "estudo/c++" -> slug seguro.
+            try:
+                from cromos_alfa.agente.notas import sanitizar_titulo_nota
+                alvo = sanitizar_titulo_nota(alvo)
+            except Exception:
+                alvo = re.sub(r"\s+", "-", re.sub(r"[\\/:]+", "-", alvo)).strip("-")
+            if alvo:
+                padroes["titulo"] = alvo
     if tipo.politica_notas == "anexar":
         padroes["anexar"] = True
         texto = re.sub(
@@ -174,7 +192,24 @@ def _selecionar_ferramenta(
     escolha_args = escolha.get("args") if isinstance(escolha.get("args"), dict) else {}
     _aceitar(escolha_args)
     if permitidos & {"titulo", "conteudo"}:
-        _aceitar(_defaults_por_tipo(entrada_usuario))
+        _defs = _defaults_por_tipo(entrada_usuario)
+        if _defs.get("titulo") and concreto.get("ferramenta") in ("salvar_nota", "editar_nota"):
+            concreto["titulo"] = _defs["titulo"]
+        _aceitar(_defs)
+    # Titulo de nota nao carrega caminho: separador interno vira hifen
+    # (ex.: "estudo/c++ agora" -> "estudo-c++ agora"; o slug final sai em
+    # notas.py). Traversal ("../"), absoluto e drive letter NAO sao
+    # convertidos: seguem para a rejeicao de seguranca da ferramenta.
+    if "titulo" in permitidos and isinstance(concreto.get("titulo"), str):
+        _tit = concreto["titulo"].strip()
+        _partes = [p for p in re.split(r"[\\/]+", _tit) if p not in ("", ".")]
+        if (
+            ".." not in _partes
+            and not _tit.startswith(("/", "\\"))
+            and not re.match(r"^[A-Za-z]:", _tit)
+            and "" not in _tit
+        ):
+            concreto["titulo"] = re.sub(r"[\\/]+", "-", _tit)
     return concreto, candidatas
 
 def _tem_passo_executavel(plano: list[dict[str, Any]]) -> bool:
@@ -535,6 +570,17 @@ def rodar_laco_agente(
             erros_seguidos = 0
         else:
             erros_seguidos += 1
+            # Se o turno ja teve sucesso, a falha e de passo complementar
+            # inventado pelo planejador: nao replaneja nem deixa o erro
+            # antigo envenenar a resposta final.
+            ja_houve_sucesso = any(
+                bool((p.get("resultado") or {}).get("ok")) for p in historico_passos[:-1]
+            )
+            if ja_houve_sucesso:
+                contexto_modelo.pop()
+                if erros_seguidos >= max_erros_seguidos:
+                    abortado_por_erro = True
+                break
             #? Devolve o erro ao modelo para ele corrigir o passo (replan).
             #? Sem correção possível ou sem tentativas: mantém a trava atual
             #? de abortar após max_erros_seguidos erros seguidos.
