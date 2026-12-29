@@ -10,7 +10,8 @@ from urllib.parse import quote_plus
 from cromos_alfa.agente.ferramentas import RegistroFerramentas
 from cromos_alfa.agente.laco import rodar_laco_agente
 from cromos_alfa.agente.memorias_agente import extrair_e_salvar_fatos
-from cromos_alfa.agente.notas import titulos_notas
+from cromos_alfa.agente.notas import titulos_notas, contexto_notas_relevantes
+from cromos_alfa.agente.tipos_entrada import carregar_tipos_padrao, classificar_entrada_heuristica
 from cromos_alfa.agente.registro_padrao import montar_registro
 from cromos_alfa.nlp import estado
 from cromos_alfa.nlp.config import console
@@ -105,6 +106,26 @@ def parece_comando_imperativo(texto: str) -> bool:
         re.search(rf"\b(?:e|depois|em seguida|,)\s+{re.escape(verbo)}\b", limpo)
         for verbo in _VERBOS_IMPERATIVOS
     )
+
+def _tipo_da_entrada(texto: str):
+    try:
+        return classificar_entrada_heuristica(texto, carregar_tipos_padrao())
+    except Exception:
+        return None
+
+
+def _deve_usar_agente(texto: str) -> bool:
+    tipo = _tipo_da_entrada(texto)
+    chave = getattr(tipo, "chave", None)
+    if chave in {
+        "fato_estado", "lembrete_tarefa", "preferencia_gosto",
+        "correcao_estado", "consulta_memoria", "acao_externa",
+    }:
+        return True
+    if chave == "conteudo_tecnico":
+        return False
+    return parece_comando_imperativo(texto)
+
 
 def _ler_meta_acao(meta: Any, chave: str, padrao: str = "") -> str:
     if meta is None:
@@ -365,6 +386,7 @@ def _processar_com_agente(
         sessao_id=sessao_id,
         titulos_notas=notas_disponiveis,
         confirmar=_confirmar,
+        contexto_recente=list(estado.historico_sessao[-8:]),
     )
 
     resposta_ia = _sanitizar_resposta_agente(resultado.resposta, resultado.passos_executados)
@@ -374,19 +396,22 @@ def _processar_com_agente(
     if not (rt is not None and sessao_id):
         salvar_historico_json(estado.historico_sessao)
 
-    #? Agente salva fatos novos sozinho ao fim do turno (banco ou JSON fallback).
-    #? Nunca bloqueia nem derruba a resposta ja entregue.
-    try:
-        fatos_conhecidos = buscar_memorias_ativas(rt)[:15]
-        extrair_e_salvar_fatos(
-            texto_limpo,
-            resposta_ia,
-            fatos_conhecidos,
-            gerar_texto,
-            salvar_no_banco=_salvar_memoria_banco if rt is not None else None,
-        )
-    except Exception:
-        pass
+    # Declarações já persistidas em Markdown não são duplicadas na memória SQL/JSON.
+    if getattr(resultado, "tipo_entrada", None) not in {
+        "fato_estado", "lembrete_tarefa", "preferencia_gosto",
+        "correcao_estado", "consulta_memoria",
+    }:
+        try:
+            fatos_conhecidos = buscar_memorias_ativas(rt)[:15]
+            extrair_e_salvar_fatos(
+                texto_limpo,
+                resposta_ia,
+                fatos_conhecidos,
+                gerar_texto,
+                salvar_no_banco=_salvar_memoria_banco if rt is not None else None,
+            )
+        except Exception:
+            pass
 
     return resposta_ia
 
@@ -463,7 +488,7 @@ def chat_process(texto_usuario: str) -> str:
     estado.ultimo_match_acao = match_acao
 
     #? 2. Executa o agente somente depois de registrar a entrada.
-    if MODO_AGENTE and parece_comando_imperativo(texto_limpo):
+    if MODO_AGENTE and _deve_usar_agente(texto_limpo):
         try:
             resposta = _processar_com_agente(
                 texto_limpo,
@@ -492,6 +517,17 @@ def chat_process(texto_usuario: str) -> str:
         sessao_id=sessao_id,
         ja_salvou_user_no_db=ja_salvou_user_no_db,
     )
+    try:
+        contexto_notas = contexto_notas_relevantes(texto_limpo)
+        if contexto_notas:
+            indice_usuario = next(
+                (i for i, msg in enumerate(mensagens_envio)
+                 if msg.get("role") == "user" and msg.get("content") == texto_limpo),
+                len(mensagens_envio),
+            )
+            mensagens_envio.insert(indice_usuario, {"role": "system", "content": contexto_notas})
+    except Exception as exc:
+        console.print(f"[yellow]⚠️ Não foi possível recuperar notas para o contexto: {exc}[/yellow]")
 
     try:
         resposta_ia = consultar_llm(mensagens_envio)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,7 +24,17 @@ class TipoEntrada:
 
 def _norm(texto: str) -> str:
     decomposed = unicodedata.normalize("NFKD", (texto or "").lower())
-    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    sem_acentos = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    # Mantem + e # porque fazem parte de nomes como C++ e C#.
+    sem_pontuacao = re.sub(r"[^\w+#]+", " ", sem_acentos, flags=re.UNICODE)
+    return re.sub(r"\s+", " ", sem_pontuacao).strip()
+
+
+def _contem_frase(texto_normalizado: str, frase: str) -> bool:
+    alvo = _norm(frase)
+    if not alvo:
+        return False
+    return f" {alvo} " in f" {texto_normalizado} "
 
 
 def _str_tuple(valor: Any) -> tuple[str, ...]:
@@ -38,20 +49,19 @@ def _str_tuple(valor: Any) -> tuple[str, ...]:
             itens.append(texto)
     return tuple(itens)
 
+
 def caminho_padrao_tipos() -> Path:
-    #? data/tipos_entrada.json na raiz do projeto (dois niveis acima de
-    #? cromos_alfa/agente/). Reutilizavel: nome do usuario NAO vai aqui.
     return Path(__file__).resolve().parent.parent.parent / "data" / "tipos_entrada.json"
 
 
 def carregar_tipos_entrada(caminho: Path) -> list[TipoEntrada]:
-    #? Fallback seguro: arquivo ausente/quebrado -> [] (fluxo segue sem tipos).
     try:
         if not caminho.is_file():
             return []
         dados = json.loads(caminho.read_text(encoding="utf-8"))
-    except Exception:
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return []
+
     tipos_raw = dados.get("tipos") if isinstance(dados, dict) else {}
     if not isinstance(tipos_raw, dict):
         return []
@@ -90,26 +100,46 @@ def carregar_tipos_padrao() -> list[TipoEntrada]:
     return carregar_tipos_entrada(caminho_padrao_tipos())
 
 
-def classificar_entrada_heuristica(texto: str, tipos: list[TipoEntrada]) -> TipoEntrada | None:
+def classificar_entrada_heuristica(
+    texto: str, tipos: list[TipoEntrada]
+) -> TipoEntrada | None:
+    """Classifica a mensagem original; a ordem da lista desempata por prioridade.
+
+    Exemplos positivos têm peso alto; exemplos negativos vetam aquele tipo para
+    evitar que uma dúvida técnica seja confundida com uma declaração de estado.
+    """
     alvo = _norm(texto)
-    if not alvo.strip():
+    if not alvo:
         return None
+    eh_pergunta = (texto or "").strip().endswith("?")
 
     melhor: TipoEntrada | None = None
     melhor_score = 0
-    for tipo in tipos:
-        score = 0
-        for kw in tipo.palavras_chave:
-            k = _norm(kw)
-            if k and k in alvo:
-                score += 2 if " " in k else 1
-        for neg in tipo.exemplos_negativos:
-            n = _norm(neg)
-            if n and n in alvo:
-                score -= 3
+    for tipo in tipos:  # a lista já vem na prioridade definida no JSON
+        negativos = [e for e in tipo.exemplos_negativos if _contem_frase(alvo, e)]
+        if negativos:
+            continue
+
+        positivos = [e for e in tipo.exemplos_positivos if _contem_frase(alvo, e)]
+        score = 100 + max((len(_norm(e)) for e in positivos), default=0) if positivos else 0
+
+        for palavra in tipo.palavras_chave:
+            frase = _norm(palavra)
+            if frase and _contem_frase(alvo, frase):
+                score += 12 if " " in frase else 4
+
+        # Perguntas de recuperação têm precedência sobre uma palavra como
+        # "estudando" que também possa aparecer numa declaração de estado.
+        if tipo.chave == "consulta_memoria" and eh_pergunta:
+            if any(q in alvo for q in ("o que ", "qual ", "quais ", "lembra", "tenho algo")) and any(
+                termo in alvo for termo in ("estud", "lembra", "nota", "amanha", "combin", "salv")
+            ):
+                score += 30
+
         if score > melhor_score:
             melhor_score = score
             melhor = tipo
+
     return melhor
 
 
@@ -124,12 +154,10 @@ _POLITICA_TEXTO = {
 
 
 def resumir_tipos_para_prompt(tipos: list[TipoEntrada]) -> str:
-    # Resumo compacto p/ o planejador: so politica e alvo, SEM exemplos
-    # literais para o modelo local nao copiar frases de exemplo.
     if not tipos:
         return ""
     linhas = [
-        "TIPOS_DE_ENTRADA (apenas referencia de classificacao; NUNCA execute exemplos):"
+        "TIPOS_DE_ENTRADA (resultado de classificacao; use como restricao de fluxo):"
     ]
     for tipo in tipos:
         alvo = tipo.nota_alvo or "-"

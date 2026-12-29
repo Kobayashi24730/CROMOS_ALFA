@@ -93,7 +93,8 @@ def sanitizar_titulo_nota(titulo: Any) -> str:
         bruto = bruto[:-3].strip()
 
     # Troca espaços/pontuação insegura por hífen, mantendo letras, números, _ e -
-    slug = re.sub(r"[^\w\s-]", "", bruto, flags=re.UNICODE)
+    # Preserva caracteres usuais de linguagens/tecnologias: C++, C#, .NET.
+    slug = re.sub(r"[^\w\s_+#.-]", "", bruto, flags=re.UNICODE)
     slug = re.sub(r"[-\s]+", "-", slug).strip("._- ")
 
     if not slug or slug in {".", ".."}:
@@ -102,10 +103,26 @@ def sanitizar_titulo_nota(titulo: Any) -> str:
     return slug[:MAX_CHARS_TITULO]
 
 
+def _segmentos_caminho_nota_seguro(titulo: Any) -> tuple[str, ...]:
+    """Aceita subpastas relativas controladas, sem permitir traversal/absolutos."""
+    if not isinstance(titulo, str):
+        raise ValueError("Título da nota deve ser texto.")
+    bruto = titulo.strip().replace("\\", "/")
+    if not bruto or "\x00" in bruto or bruto.startswith("/") or re.match(r"^[A-Za-z]:", bruto):
+        raise ValueError("Caminho da nota inválido.")
+    partes = bruto.split("/")
+    if partes and partes[-1].lower().endswith(".md"):
+        partes[-1] = partes[-1][:-3]
+    if any(not parte.strip() or parte.strip() in {".", ".."} for parte in partes):
+        raise ValueError("Caminho da nota contém segmento inválido.")
+    return tuple(sanitizar_titulo_nota(parte.strip()) for parte in partes)
+
+
 def _caminho_nota_seguro(titulo: Any, pasta: Optional[Path] = None) -> tuple[str, Path]:
     base = _resolver_pasta_notas(pasta)
-    slug = sanitizar_titulo_nota(titulo)
-    destino = (base / f"{slug}.md").resolve()
+    partes = _segmentos_caminho_nota_seguro(titulo)
+    slug = "/".join(partes)
+    destino = (base.joinpath(*partes[:-1], f"{partes[-1]}.md")).resolve()
 
     if not destino.is_relative_to(base):
         raise ValueError("Caminho da nota fora do diretório permitido.")
@@ -142,17 +159,21 @@ def _ler_conteudo_nota(caminho: Path) -> str:
 
 
 def backlinks_de(titulo: Any, pasta: Optional[Path] = None) -> list[str]:
-    # Notas que linkam para `titulo` via [[titulo]] (grafo reverso recursivo).
+    # Notas que linkam para `titulo` via [[titulo]] (grafo reverso).
     try:
-        alvo = sanitizar_titulo_nota(titulo)
+        partes = _segmentos_caminho_nota_seguro(titulo)
     except ValueError:
         return []
+    alvo = partes[-1]
+    alvo_relativo = "/".join(partes)
     base = _resolver_pasta_notas(pasta)
     reversos: list[str] = []
     for arq in _listar_arquivos_md(base):
-        if arq.stem == alvo:
+        relativo = arq.relative_to(base).with_suffix("").as_posix()
+        if relativo == alvo_relativo:
             continue
-        if alvo in extrair_links(_ler_conteudo_nota(arq)):
+        links = extrair_links(_ler_conteudo_nota(arq))
+        if alvo in links or alvo_relativo in links:
             reversos.append(arq.stem)
     return reversos
 
@@ -166,9 +187,14 @@ def _bloco_backlinks(slug: str, pasta: Optional[Path] = None) -> str:
 
 
 def _existe_nota_em_subpastas(slug: str, base: Path) -> bool:
-    if (base / f"{slug}.md").is_file():
-        return True
-    return any(arq.stem == slug for arq in _listar_arquivos_md(base))
+    try:
+        _, exata = _caminho_nota_seguro(slug, pasta=base)
+        if exata.is_file():
+            return True
+    except ValueError:
+        return False
+    alvo = Path(slug.replace("\\", "/")).stem
+    return any(arq.stem == alvo for arq in _listar_arquivos_md(base))
 
 
 def _links_quebrados(links: list[str], pasta: Optional[Path] = None) -> list[str]:
@@ -200,6 +226,11 @@ def _resolver_caminho_existente_ou_padrao(
     if caminho.exists() and caminho.is_file():
         return slug, caminho, True
 
+    # Uma referência com subpasta é um caminho exato. Não procurar outra nota
+    # por semelhança nesse caso, sobretudo em operações de edição.
+    if "/" in str(titulo_raw or "") or "\\" in str(titulo_raw or ""):
+        return slug, caminho, False
+
     base = _resolver_pasta_notas(pasta)
     candidato = buscar_nota_relacionada(consulta_fallback or slug, pasta=base)
     if candidato is not None and candidato.is_file():
@@ -208,11 +239,89 @@ def _resolver_caminho_existente_ou_padrao(
     return slug, caminho, False
 
 
+def _ler_pasta_de_notas(titulo_raw: Any, pasta: Optional[Path] = None) -> Optional[ResultadoFerramenta]:
+    base = _resolver_pasta_notas(pasta)
+    if str(titulo_raw or "").strip().lower() in {"__todas__", "todas", "todas as notas"}:
+        pasta_alvo = base
+        nome_pasta = "todas as notas"
+    else:
+        try:
+            partes = _segmentos_caminho_nota_seguro(titulo_raw)
+        except ValueError:
+            return None
+        pasta_alvo = (base.joinpath(*partes)).resolve()
+        nome_pasta = "/".join(partes)
+    if not pasta_alvo.is_relative_to(base) or not pasta_alvo.is_dir():
+        return None
+    arquivos = _listar_arquivos_md(pasta_alvo)
+    if not arquivos:
+        return {"ok": False, "texto": f"Ainda não há notas em '{nome_pasta}'."}
+    blocos: list[str] = []
+    for arq in arquivos:
+        rel = arq.relative_to(base).with_suffix("").as_posix()
+        blocos.append(f"## [[{arq.stem}]] ({rel})\n{_ler_conteudo_nota(arq).strip()}")
+    texto = "\n\n---\n\n".join(blocos)
+    return {
+        "ok": True,
+        "texto": texto[:MAX_CHARS_CONTEUDO],
+        "dados": {"pasta": nome_pasta, "quantidade": len(arquivos), "arquivos": [str(a) for a in arquivos]},
+    }
+
+
+def contexto_notas_relevantes(
+    consulta: str, *, max_notas: int = 4, max_chars: int = 6000,
+    pasta: Optional[Path] = None,
+) -> str:
+    """Recupera pequenos trechos Markdown para contextualizar conversas comuns."""
+    base = _resolver_pasta_notas(pasta)
+    normalizada = _normalizar_texto_busca(consulta)
+    tokens = [t for t in re.findall(r"[a-z0-9+#]+", normalizada) if len(t) >= 3]
+    if not tokens:
+        return ""
+
+    candidatos: list[tuple[int, Path, str]] = []
+    consulta_lower = normalizada.lower()
+    for arq in _listar_arquivos_md(base):
+        rel = arq.relative_to(base).with_suffix("").as_posix()
+        conteudo = _ler_conteudo_nota(arq)
+        busca_rel = _normalizar_texto_busca(rel)
+        busca_conteudo = _normalizar_texto_busca(conteudo)
+        pontos = sum(3 for tok in set(tokens) if tok in busca_rel)
+        pontos += sum(1 for tok in set(tokens) if tok in busca_conteudo)
+        if "estud" in consulta_lower and rel.lower().startswith("estudo/"):
+            pontos += 6
+        if any(t in consulta_lower for t in ("amanha", "lembrete", "lembrar")) and "lembrete" in rel.lower():
+            pontos += 6
+        if pontos > 0:
+            candidatos.append((pontos, arq, conteudo))
+
+    candidatos.sort(key=lambda item: (-item[0], str(item[1]).lower()))
+    blocos: list[str] = []
+    usados = 0
+    for _, arq, conteudo in candidatos[:max_notas]:
+        rel = arq.relative_to(base).as_posix()
+        bloco = f"NOTA: {rel}\n{conteudo.strip()}"
+        restante = max_chars - usados
+        if restante <= 0:
+            break
+        blocos.append(bloco[:restante])
+        usados += min(len(bloco), restante)
+    if not blocos:
+        return ""
+    return "CONTEXTO RECUPERADO DAS NOTAS MARKDOWN (data/notas):\n" + "\n\n---\n\n".join(blocos)
+
+
 def ler_nota(
     args: dict[str, Any], entrada_usuario: str = "", _pasta: Optional[Path] = None
 ) -> ResultadoFerramenta:
     pasta_override = _pasta
     titulo_raw = args.get("titulo") or args.get("nome")
+
+    # Consultar uma pasta (ex.: "estudo") retorna todas as notas Markdown
+    # daquela seção, permitindo perguntas como "o que estou estudando?".
+    pasta_resultado = _ler_pasta_de_notas(titulo_raw, pasta=pasta_override)
+    if pasta_resultado is not None:
+        return pasta_resultado
 
     try:
         slug, caminho, encontrou = _resolver_caminho_existente_ou_padrao(
@@ -281,6 +390,12 @@ def salvar_nota(
     try:
         if anexar and existia:
             atual = caminho.read_text(encoding="utf-8")
+            if conteudo.strip() and conteudo.strip() in atual:
+                return {
+                    "ok": True,
+                    "texto": f"A informação já estava registrada na nota '{slug}'; não dupliquei.",
+                    "dados": {"titulo": slug, "arquivo": str(caminho), "modo": "sem_duplicacao"},
+                }
             sep = "" if (not atual or atual.endswith("\n")) else "\n"
             novo_texto = f"{atual}{sep}{conteudo}"
             if len(novo_texto) > MAX_CHARS_CONTEUDO:
@@ -351,6 +466,12 @@ def editar_nota(
         if not isinstance(acrescimo, str) or not acrescimo:
             return {"ok": False, "texto": "Informe 'conteudo' para anexar na nota."}
 
+        if acrescimo.strip() in atual:
+            return {
+                "ok": True,
+                "texto": f"A informação já estava registrada na nota '{slug}'; não dupliquei.",
+                "dados": {"titulo": slug, "arquivo": str(caminho), "modo": "sem_duplicacao"},
+            }
         separador = "" if (not atual or atual.endswith("\n")) else "\n"
         novo_texto = f"{atual}{separador}{acrescimo}"
         ocorrencias = 1

@@ -1,0 +1,56 @@
+diff --git a/cromos_alfa/agente/laco.py b/cromos_alfa/agente/laco.py
+index 8d73b71..dd40a73 100644
+--- a/cromos_alfa/agente/laco.py
++++ b/cromos_alfa/agente/laco.py
+@@ -129,6 +129,39 @@ def _defaults_por_tipo(entrada_usuario: str) -> dict[str, Any]:
+     return padroes
+ 
+ 
++_ALIASES_ARG: dict[str, dict[str, str]] = {
++    "salvar_memoria": {"conteudo": "fato", "texto": "fato"},
++}
++
++
++def _normalizar_args(fonte: dict[str, Any], ferramenta: str) -> dict[str, Any]:
++    aliases = _ALIASES_ARG.get(ferramenta or "", {})
++    limpo: dict[str, Any] = {}
++    for k, v in (fonte or {}).items():
++        chave = str(k).replace("*", "").strip()
++        if not chave:
++            continue
++        destino = aliases.get(chave, chave)
++        if destino not in limpo or limpo[destino] in (None, ""):
++            limpo[destino] = v
++    return limpo
++
++
++def _limpar_conteudo_vazado(valor: Any) -> Any:
++    if not isinstance(valor, str):
++        return valor
++    limpo = re.sub(r"^\s*CONVERSA_RECENTE\s*:\s*", "", valor.strip(), flags=re.IGNORECASE)
++    limpo = re.sub(r"\s+(usuario|assistente)\s*:\s*", " ", limpo, flags=re.IGNORECASE).strip()
++    limpo = re.sub(r"^\s*(usuario|assistente)\s*:\s*", "", limpo, flags=re.IGNORECASE).strip()
++    return limpo
++
++
+ def _selecionar_ferramenta(
+     registro: RegistroFerramentas,
+     passo_abstrato: dict[str, Any],
+@@ -139,7 +172,10 @@ def _selecionar_ferramenta(
+     descricao = _descricao_do_passo(passo_abstrato)
+-    candidatas = registro.buscar_candidatas(descricao)
++    consulta_busca = f"{descricao}|||{entrada_usuario}" if entrada_usuario else descricao
++    candidatas = registro.buscar_candidatas(consulta_busca)
+     if not candidatas:
+         return None, candidatas
+ 
+@@ -184,7 +220,9 @@ def _selecionar_ferramenta(
+         concreto["gatilho"] = str(escolhida["gatilho"])
+ 
+     def _aceitar(fonte: dict[str, Any]) -> None:
+-        for k, v in fonte.items():
++        for k, v in _normalizar_args(fonte, ferramenta).items():
++            if k in ("conteudo", "titulo", "fato"):
++                v = _limpar_conteudo_vazado(v)
+             if k in permitidos and v not in (None, "") and k not in concreto:
+                 concreto[k] = v

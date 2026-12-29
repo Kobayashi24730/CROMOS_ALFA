@@ -112,8 +112,15 @@ def normalizar_resultado(retorno: Any) -> ResultadoFerramenta:
             texto = "Executado com sucesso." if ok else "Falha na execução da ferramenta."
 
     normalizado: ResultadoFerramenta = {"ok": ok, "texto": texto}
-    extras = {k: v for k, v in retorno.items() if k not in ("ok", "texto")}
-    if extras:
+    dados_existentes = retorno.get("dados")
+    extras = {k: v for k, v in retorno.items() if k not in ("ok", "texto", "dados")}
+    if isinstance(dados_existentes, dict):
+        dados = dict(dados_existentes)
+        dados.update(extras)
+        normalizado["dados"] = dados
+    elif dados_existentes is not None:
+        normalizado["dados"] = {"valor": dados_existentes, **extras}
+    elif extras:
         normalizado["dados"] = extras
     return normalizado
 

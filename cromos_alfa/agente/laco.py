@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 from cromos_alfa.agente.ferramentas import (
@@ -32,6 +33,7 @@ class ResultadoLaco:
     replans: int = 0
     selecoes: int = 0
     sem_passos: bool = False  #? True: nada a executar (conversa); o chat responde
+    tipo_entrada: Optional[str] = None
 
 
 def _extrair_json_plano(texto: str) -> list[dict[str, Any]]:
@@ -83,50 +85,339 @@ def _descricao_do_passo(passo: dict[str, Any]) -> str:
             return valor
     return ""
 
-def _defaults_por_tipo(entrada_usuario: str) -> dict[str, Any]:
-    #? Usa o tipo de entrada (data/tipos_entrada.json) como rede de seguranca quando o 3B
-    #? esquece argumentos de nota: titulo da nota-alvo e, para "anexar", acrescentar.
+def _pedido_explicito_de_nota(texto: str) -> bool:
+    normalizado = (texto or "").lower()
+    normalizado = re.sub(r"[^a-z0-9á-ú+#]+", " ", normalizado)
+    tem_verbo = re.search(r"\b(?:salva|salvar|anota|anotar|registra|registrar|guarda|guardar|coloca|colocar)\b", normalizado)
+    tem_alvo = re.search(r"\b(?:nota|notas|snippet|trecho|estudo|estudando|lembrete)\b", normalizado)
+    return bool(tem_verbo and tem_alvo)
+
+
+def _carregar_tipo_entrada(entrada_usuario: str):
     try:
         from cromos_alfa.agente.tipos_entrada import (
             carregar_tipos_padrao,
             classificar_entrada_heuristica,
         )
-        tipo = classificar_entrada_heuristica(entrada_usuario, carregar_tipos_padrao())
+        return classificar_entrada_heuristica(entrada_usuario, carregar_tipos_padrao())
     except Exception:
-        return {}
+        return None
+
+
+def _formatar_topico(topico: str) -> str:
+    limpo = re.sub(r"\s+", " ", (topico or "").strip())
+    conhecidos = {
+        "c++": "C++", "c#": "C#", "python": "Python", "javascript": "JavaScript",
+        "typescript": "TypeScript", "golang": "Go", "laravel": "Laravel",
+        "php": "PHP", "java": "Java", "rust": "Rust", "docker": "Docker",
+        "ollama": "Ollama", "postgresql": "PostgreSQL", "sql": "SQL",
+    }
+    return conhecidos.get(limpo.lower(), limpo[:1].upper() + limpo[1:])
+
+
+def _limpar_topico_extraido(trecho: str) -> str:
+    trecho = re.split(
+        r"\b(?:agora|hoje|tamb[eé]m|atualmente|viu|n[eé])\b",
+        trecho or "",
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0]
+    return trecho.strip(" \t.,;:!?\"'")[:80]
+
+
+def _extrair_topico_estudo(texto: str) -> str:
+    bruto = (texto or "").strip()
+    padroes = (
+        r"\b(?:estou|to|tô)\s+(?:estudando|aprendendo)\s+(.+)$",
+        r"\b(?:estudo de|cursando)\s+(.+)$",
+    )
+    for padrao in padroes:
+        m = re.search(padrao, bruto, flags=re.IGNORECASE)
+        if m:
+            return _limpar_topico_extraido(m.group(1))
+    return ""
+
+
+def _extrair_estado_factual(texto: str) -> tuple[str, str]:
+    """Retorna (assunto, registro em terceira pessoa) para fatos do JSON."""
+    topico = _extrair_topico_estudo(texto)
+    if topico:
+        topico = _formatar_topico(topico)
+        return topico, f"Guilherme está estudando {topico}."
+
+    bruto = (texto or "").strip()
+    padroes = (
+        (r"\b(?:estou|to|tô)\s+(montando|desenvolvendo|construindo|criando)\s+(.+)$", "projeto"),
+        (r"\btrabalho com\s+(.+)$", "trabalho"),
+        (r"\btrabalhando com\s+(.+)$", "trabalho"),
+    )
+    for padrao, categoria in padroes:
+        m = re.search(padrao, bruto, flags=re.IGNORECASE)
+        if not m:
+            continue
+        if categoria == "projeto":
+            verbo, trecho = m.group(1).lower(), _limpar_topico_extraido(m.group(2))
+            artigo = ""
+            for candidato in ("o ", "a ", "um ", "uma "):
+                if trecho.lower().startswith(candidato):
+                    artigo, trecho = candidato, trecho[len(candidato):]
+                    break
+            assunto = _formatar_topico_composto(trecho)
+            titulo = assunto
+            frase = f"Guilherme está {verbo} {artigo}{assunto}."
+            return titulo, frase
+        trecho = _limpar_topico_extraido(m.group(1))
+        assunto = _formatar_topico_composto(trecho)
+        return assunto, f"Guilherme trabalha com {assunto}."
+    return "", ""
+
+
+def _formatar_topico_composto(texto: str) -> str:
+    mapa = {
+        "saas": "SaaS", "c++": "C++", "c#": "C#", "python": "Python",
+        "javascript": "JavaScript", "typescript": "TypeScript", "laravel": "Laravel",
+        "php": "PHP", "java": "Java", "rust": "Rust", "docker": "Docker",
+        "ollama": "Ollama", "postgresql": "PostgreSQL", "sql": "SQL",
+    }
+    palavras = []
+    for palavra in re.split(r"(\s+)", texto.strip()):
+        if not palavra or palavra.isspace():
+            palavras.append(palavra)
+        else:
+            palavras.append(mapa.get(palavra.lower(), palavra))
+    return "".join(palavras)
+
+
+def _extrair_acao_lembrete(texto: str) -> tuple[str, str]:
+    bruto = (texto or "").strip()
+    prazo_match = re.search(r"\b(amanh[ãa]|hoje|todo dia|diariamente)\b", bruto, flags=re.IGNORECASE)
+    prazo = prazo_match.group(1).lower() if prazo_match else "sem prazo definido"
+
+    padroes = (
+        r"\b(?:me lembre|me lembra|lembrar|lembre-me)\s+(?:de|que)\s+(.+)$",
+        r"\b(?:tenho que|preciso\s+(?:de\s+)?|devo)\s+(.+)$",
+        r"\b(?:n[aã]o esquecer de|n[aã]o posso esquecer de)\s+(.+)$",
+    )
+    acao = ""
+    for padrao in padroes:
+        m = re.search(padrao, bruto, flags=re.IGNORECASE)
+        if m:
+            acao = m.group(1)
+            break
+    if not acao:
+        acao = bruto
+
+    acao = re.sub(r"\b(amanh[ãa]|hoje|todo dia|diariamente)\b", "", acao, flags=re.IGNORECASE)
+    acao = re.sub(r"\s+(?:e\s+)?(?:me lembra(?:\s+viu)?|me lebra(?:\s+viu)?|me lembre|lembra(?:\s+viu)?|viu|por favor|pfv)[.!?]*\s*$", "", acao, flags=re.IGNORECASE)
+    acao = re.sub(r"^\s*(?:amanh[ãa]|hoje)\s+", "", acao, flags=re.IGNORECASE)
+    acao = re.sub(r"\s+", " ", acao).strip(" .,!?:;")
+    if acao:
+        acao = acao[0].lower() + acao[1:]
+    return acao, prazo
+
+
+def _extrair_preferencia(texto: str) -> str:
+    bruto = (texto or "").strip()
+    regras = (
+        (r"^\s*(?:eu\s+)?gosto\s+de\s+(.+)$", "gosta de "),
+        (r"^\s*(?:eu\s+)?prefiro\s+(.+)$", "prefere "),
+        (r"^\s*(?:eu\s+)?n[aã]o\s+curto\s+(.+)$", "não gosta de "),
+        (r"^\s*(?:eu\s+)?odeio\s+(.+)$", "não gosta de "),
+        (r"^\s*(?:eu\s+)?evito\s+(.+)$", "evita "),
+    )
+    for padrao, prefixo in regras:
+        m = re.search(padrao, bruto, flags=re.IGNORECASE)
+        if m:
+            return prefixo + m.group(1).strip(" .!?")
+    return bruto.strip(" .!?")
+
+
+def _titulo_a_partir_do_tipo(tipo: Any, topico: str = "") -> str:
+    alvo = (getattr(tipo, "nota_alvo", None) or "").strip()
+    if not alvo or alvo.lower() in ("auto", "-"):
+        return ""
+    alvo = alvo.replace("{topico}", topico).replace("{assunto}", topico)
+    return re.sub(r"\.md$", "", alvo.strip(), flags=re.IGNORECASE)
+
+
+def _defaults_por_tipo(entrada_usuario: str) -> dict[str, Any]:
+    """Argumentos de fallback para pedidos explícitos processados pelo seletor."""
+    tipo = _carregar_tipo_entrada(entrada_usuario)
     if tipo is None:
         return {}
     padroes: dict[str, Any] = {}
-    alvo = (tipo.nota_alvo or "").strip()
-    if alvo and alvo.lower() not in ("auto", "-"):
-        # Resolve placeholders como "estudo/{topico}.md": o topico sai da
-        # propria frase (ex.: "estou estudando c++ agora" -> "c++").
-        if "{" in alvo:
-            m = re.search(
-                r"(?:estudando|estudo de|cursando|aprendendo)\s+(.+?)(?:\s+agora|\s+hoje)?\s*$",
-                (entrada_usuario or "").strip(), flags=re.IGNORECASE,
-            )
-            topico = (m.group(1).strip(" .!?") if m else "")
-            alvo = re.sub(r"\{[a-z_]+\}", topico, alvo) if topico else ""
-            alvo = re.sub(r"\.md$", "", alvo.strip(), flags=re.IGNORECASE)
-        if alvo and "{" not in alvo:
-            # Titulo de nota nao carrega caminho: "estudo/c++" -> slug seguro.
-            try:
-                from cromos_alfa.agente.notas import sanitizar_titulo_nota
-                alvo = sanitizar_titulo_nota(alvo)
-            except Exception:
-                alvo = re.sub(r"\s+", "-", re.sub(r"[\\/:]+", "-", alvo)).strip("-")
-            if alvo:
-                padroes["titulo"] = alvo
-    if tipo.politica_notas == "anexar":
+    topico, registro = _extrair_estado_factual(entrada_usuario)
+    alvo = _titulo_a_partir_do_tipo(tipo, topico)
+    if alvo:
+        try:
+            from cromos_alfa.agente.notas import _caminho_nota_seguro
+            alvo, _ = _caminho_nota_seguro(alvo)
+            padroes["titulo"] = alvo
+        except (ImportError, ValueError):
+            pass
+    if registro and tipo.chave == "fato_estado":
+        padroes["conteudo"] = registro
         padroes["anexar"] = True
-        texto = re.sub(
-            r"^\s*(?:por favor,?\s*)?(?:quero que )?(?:você |voce )?(?:poderia |pode )?me (?:lembre|lembra|lembrar)(?: de| que)?\s+",
-            "", (entrada_usuario or "").strip(), flags=re.IGNORECASE,
-        ).strip(" .!?")
-        if texto:
-            padroes["conteudo"] = f"- {texto}"
     return padroes
+
+
+def _plano_deterministico_por_tipo(tipo: Any, entrada_usuario: str) -> list[dict[str, Any]] | None:
+    """Gera passos fechados para intenções de notas; None mantém o planejador LLM."""
+    chave = getattr(tipo, "chave", "")
+    usuario = "Guilherme"
+
+    if chave == "fato_estado":
+        topico, registro = _extrair_estado_factual(entrada_usuario)
+        if not topico or not registro:
+            return []
+        titulo = _titulo_a_partir_do_tipo(tipo, topico) or f"estudo/{topico}"
+        from cromos_alfa.agente.notas import (
+            PASTA_NOTAS_PADRAO, titulos_notas, _caminho_nota_seguro,
+        )
+        pasta_estudos = PASTA_NOTAS_PADRAO / "estudo"
+        existentes = titulos_notas(pasta=pasta_estudos)
+        stem_atual = Path(titulo).name.lower()
+        relacionadas = [n for n in existentes if n.lower() != stem_atual]
+        try:
+            _, caminho_atual = _caminho_nota_seguro(titulo)
+            nota_ja_existe = caminho_atual.is_file()
+            conteudo_atual = caminho_atual.read_text(encoding="utf-8") if nota_ja_existe else ""
+        except (ValueError, OSError):
+            nota_ja_existe = False
+            conteudo_atual = ""
+
+        # Monta somente informacoes novas. Assim, repetir uma declaracao nao
+        # duplica a linha nem volta a anexar links que ja estao na nota.
+        novos_blocos: list[str] = []
+        if not nota_ja_existe:
+            novos_blocos.append(f"# {topico}\n\n{registro}\n")
+        elif registro not in conteudo_atual:
+            novos_blocos.append(registro + "\n")
+
+        relacionadas_novas = [n for n in relacionadas if f"[[{n}]]" not in conteudo_atual]
+        if relacionadas_novas:
+            secao = "## Assuntos relacionados"
+            if secao not in conteudo_atual:
+                novos_blocos.append(secao + "\n")
+            novos_blocos.append("\n".join(f"- [[{nome}]]" for nome in relacionadas_novas[:20]) + "\n")
+
+        conteudo = "\n".join(bloco.rstrip() for bloco in novos_blocos if bloco.strip())
+        if not conteudo:
+            conteudo = registro + "\n"  # salvar_nota detecta o bloco já existente sem duplicar
+        return [{"ferramenta": "salvar_nota", "titulo": titulo, "conteudo": conteudo, "anexar": True}]
+
+    if chave == "lembrete_tarefa":
+        acao, prazo = _extrair_acao_lembrete(entrada_usuario)
+        if not acao:
+            return []
+        titulo = _titulo_a_partir_do_tipo(tipo) or "Lembretes"
+        modelo = getattr(tipo, "estilo_registro", "") or "Lembrar {usuario} de {acao} ({prazo})."
+        try:
+            linha = modelo.format(usuario=usuario, acao=acao, prazo=prazo)
+        except (KeyError, ValueError):
+            linha = f"Lembrar {usuario} de {acao} ({prazo})."
+        return [{"ferramenta": "salvar_nota", "titulo": titulo, "conteudo": f"- [ ] {linha}\n", "anexar": True}]
+
+    if chave == "preferencia_gosto":
+        preferencia = _extrair_preferencia(entrada_usuario)
+        if not preferencia:
+            return []
+        titulo = _titulo_a_partir_do_tipo(tipo) or "Gostos"
+        modelo = getattr(tipo, "estilo_registro", "") or "{usuario} {preferencia}."
+        try:
+            linha = modelo.format(usuario=usuario, preferencia=preferencia)
+        except (KeyError, ValueError):
+            linha = f"{usuario} {preferencia}."
+        return [{"ferramenta": "salvar_nota", "titulo": titulo, "conteudo": f"- {linha}\n", "anexar": True}]
+
+    if chave == "correcao_estado":
+        texto_norm = entrada_usuario.lower()
+        topico = _extrair_topico_estudo(entrada_usuario)
+        if not topico:
+            m = re.search(
+                r"\b(?:parei de estudar|terminei de estudar|mudei de)\s+(.+)$",
+                entrada_usuario, flags=re.IGNORECASE,
+            )
+            if m:
+                topico = _limpar_topico_extraido(m.group(1))
+        if topico and any(v in texto_norm for v in ("parei de estudar", "terminei de estudar", "mudei de")):
+            topico = _formatar_topico(topico)
+            titulo = f"estudo/{topico}"
+            frase_antiga = f"Guilherme está estudando {topico}."
+            frase_nova = f"Guilherme não está mais estudando {topico}."
+            try:
+                from cromos_alfa.agente.notas import _caminho_nota_seguro
+                _, caminho = _caminho_nota_seguro(titulo)
+                conteudo_atual = caminho.read_text(encoding="utf-8") if caminho.is_file() else ""
+            except (ImportError, OSError, ValueError):
+                conteudo_atual = ""
+            linha_existente = next(
+                (linha for linha in conteudo_atual.splitlines() if frase_antiga in linha),
+                "",
+            )
+            if linha_existente:
+                return [{
+                    "ferramenta": "editar_nota", "titulo": titulo, "modo": "substituir",
+                    "trecho_antigo": linha_existente,
+                    "trecho_novo": linha_existente.replace(frase_antiga, frase_nova),
+                }]
+            return [{
+                "ferramenta": "editar_nota", "titulo": titulo, "modo": "anexar",
+                "conteudo": f"\n## Status\n{frase_nova}\n",
+            }]
+
+        if any(v in texto_norm for v in ("já lavei", "ja lavei", "cancelei", "concluí", "conclui", "terminei")):
+            titulo = "Lembretes"
+            m = re.search(
+                r"\b(?:já lavei|ja lavei|cancelei|concluí|conclui|terminei)\s+(.+)$",
+                entrada_usuario, flags=re.IGNORECASE,
+            )
+            acao = _limpar_topico_extraido(m.group(1)) if m else entrada_usuario.strip(" .!?")
+            try:
+                from cromos_alfa.agente.notas import PASTA_NOTAS_PADRAO
+                caminho = PASTA_NOTAS_PADRAO / "Lembretes.md"
+                conteudo_atual = caminho.read_text(encoding="utf-8") if caminho.is_file() else ""
+            except (ImportError, OSError):
+                conteudo_atual = ""
+            palavras_acao = [
+                palavra for palavra in re.findall(r"[a-z0-9]+", acao.lower())
+                if palavra not in {"o", "a", "os", "as", "um", "uma", "meu", "minha", "meus", "minhas", "de", "do", "da", "dos", "das"}
+            ]
+            linha_pendente = ""
+            for linha in conteudo_atual.splitlines():
+                if "- [ ]" not in linha:
+                    continue
+                linha_norm = linha.lower()
+                if palavras_acao and all(palavra in linha_norm for palavra in palavras_acao):
+                    linha_pendente = linha
+                    break
+            if linha_pendente:
+                linha_concluida = linha_pendente.replace("- [ ]", "- [x]", 1)
+                if "concluído" not in linha_concluida.lower():
+                    linha_concluida += " — concluído."
+                return [{
+                    "ferramenta": "editar_nota", "titulo": titulo, "modo": "substituir",
+                    "trecho_antigo": linha_pendente, "trecho_novo": linha_concluida,
+                }]
+            return [{
+                "ferramenta": "editar_nota", "titulo": titulo, "modo": "anexar",
+                "conteudo": f"- [x] Concluído: {acao}.\n",
+            }]
+        return []
+
+    if chave == "consulta_memoria":
+        texto_norm = entrada_usuario.lower()
+        if any(v in texto_norm for v in ("estud", "cursando", "aprendendo")):
+            titulo = "estudo"
+        elif any(v in texto_norm for v in ("amanh", "lembrete", "tenho algo pra", "tenho algo para")):
+            titulo = "Lembretes"
+        elif "gosto" in texto_norm or "prefiro" in texto_norm:
+            titulo = "Gostos"
+        else:
+            titulo = "__todas__"
+        return [{"ferramenta": "ler_nota", "titulo": titulo}]
+
+    return None
 
 
 def _selecionar_ferramenta(
@@ -135,11 +426,14 @@ def _selecionar_ferramenta(
     entrada_usuario: str,
     gerar_texto: GerarTextoCallback,
     contexto_recente: Optional[list[dict[str, Any]]] = None,
+    ferramentas_permitidas: Optional[set[str]] = None,
 ) -> tuple[Optional[dict[str, Any]], list[dict[str, Any]]]:
     #? Etapas 2+3: busca candidatas pela descricao do passo e deixa o modelo
     #? escolher a melhor SOMENTE entre elas. Retorna (passo_concreto, candidatas).
     descricao = _descricao_do_passo(passo_abstrato)
     candidatas = registro.buscar_candidatas(descricao)
+    if ferramentas_permitidas is not None:
+        candidatas = [c for c in candidatas if str(c.get("ferramenta") or "") in ferramentas_permitidas]
     if not candidatas:
         return None, candidatas
 
@@ -196,21 +490,46 @@ def _selecionar_ferramenta(
         if _defs.get("titulo") and concreto.get("ferramenta") in ("salvar_nota", "editar_nota"):
             concreto["titulo"] = _defs["titulo"]
         _aceitar(_defs)
-    # Titulo de nota nao carrega caminho: separador interno vira hifen
-    # (ex.: "estudo/c++ agora" -> "estudo-c++ agora"; o slug final sai em
-    # notas.py). Traversal ("../"), absoluto e drive letter NAO sao
-    # convertidos: seguem para a rejeicao de seguranca da ferramenta.
+    # Valida caminhos de notas sem achatar subpastas. O handler repete a
+    # validacao no momento da gravacao, como segunda barreira de seguranca.
     if "titulo" in permitidos and isinstance(concreto.get("titulo"), str):
-        _tit = concreto["titulo"].strip()
-        _partes = [p for p in re.split(r"[\\/]+", _tit) if p not in ("", ".")]
-        if (
-            ".." not in _partes
-            and not _tit.startswith(("/", "\\"))
-            and not re.match(r"^[A-Za-z]:", _tit)
-            and "" not in _tit
-        ):
-            concreto["titulo"] = re.sub(r"[\\/]+", "-", _tit)
+        try:
+            from cromos_alfa.agente.notas import _caminho_nota_seguro
+            slug, _ = _caminho_nota_seguro(concreto["titulo"])
+            concreto["titulo"] = slug
+        except (ImportError, ValueError):
+            return None, candidatas
     return concreto, candidatas
+
+def _passo_concreto_permitido(
+    registro: RegistroFerramentas,
+    passo: dict[str, Any],
+    *,
+    tipo_chave: str | None,
+    tipo_entrada: Any,
+    pedido_explicito_nota: bool,
+) -> bool:
+    """Impede que um plano concreto contorne a lista de ferramentas permitidas."""
+    ferramenta = str(passo.get("ferramenta") or "").strip()
+    gatilho = str(passo.get("gatilho") or "").strip()
+
+    if tipo_chave == "acao_externa":
+        if ferramenta == "executar_acao":
+            return True
+        mapa = {_normalizar_gatilho(g): g for g in registro.gatilhos_ativos()}
+        candidato = gatilho or ferramenta
+        return bool(candidato and _resolver_gatilho_candidato(_normalizar_gatilho(candidato), mapa))
+
+    if pedido_explicito_nota:
+        return ferramenta in {"ler_nota", "salvar_nota", "editar_nota"}
+
+    if tipo_entrada is not None:
+        permitidas = set(getattr(tipo_entrada, "ferramentas_sugeridas", ()) or ())
+        if permitidas:
+            return ferramenta in permitidas
+
+    return True
+
 
 def _tem_passo_executavel(plano: list[dict[str, Any]]) -> bool:
     return bool(plano)
@@ -435,16 +754,27 @@ def rodar_laco_agente(
     #? de candidatas por descricao cobre notas quando o passo menciona nota.
     _ = limite_candidatas
 
-    #? Etapa 1: destrinchar a frase em passos abstratos (sem ferramentas).
-    prompt_plano = montar_prompt_planejamento(
-        entrada_usuario=entrada_usuario,
-        contexto_recente=contexto_recente,
-    )
-    bruto_plano = gerar_texto(SYSTEM_PLANEJADOR, prompt_plano)
-    plano = _extrair_json_plano(bruto_plano)[:max_rodadas]
+    # A mensagem original e classificada ANTES do LLM. Para fatos, lembretes,
+    # preferencias, correcoes e consultas, o tipo define a operacao; o planejador
+    # nao pode trocar uma declaracao por pesquisa/acao externa.
+    tipo_entrada = _carregar_tipo_entrada(entrada_usuario)
+    tipo_chave = getattr(tipo_entrada, "chave", None)
+    plano_tipado = _plano_deterministico_por_tipo(tipo_entrada, entrada_usuario) if tipo_entrada else None
+    if tipo_chave == "conteudo_tecnico" and not _pedido_explicito_de_nota(entrada_usuario):
+        plano_tipado = []
+
+    if plano_tipado is not None:
+        plano = plano_tipado[:max_rodadas]
+    else:
+        prompt_plano = montar_prompt_planejamento(
+            entrada_usuario=entrada_usuario,
+            contexto_recente=contexto_recente,
+        )
+        bruto_plano = gerar_texto(SYSTEM_PLANEJADOR, prompt_plano)
+        plano = _extrair_json_plano(bruto_plano)[:max_rodadas]
 
     if delegar_conversa and not _tem_passo_executavel(plano):
-        return ResultadoLaco(resposta="", sem_passos=True)
+        return ResultadoLaco(resposta="", sem_passos=True, tipo_entrada=tipo_chave)
 
     historico_passos: list[dict[str, Any]] = []
     contexto_modelo: list[dict[str, Any]] = []
@@ -465,9 +795,28 @@ def rodar_laco_agente(
         #? Etapas 2+3: buscar candidatas e o modelo escolhe a melhor.
         #? (Plano legado ja concreto e aceito direto por compatibilidade.)
         passo = passo_abstrato
-        if not _passo_ja_concreto(passo_abstrato):
+        pedido_nota_explicito = _pedido_explicito_de_nota(entrada_usuario)
+        if _passo_ja_concreto(passo_abstrato):
+            if not _passo_concreto_permitido(
+                registro, passo_abstrato,
+                tipo_chave=tipo_chave,
+                tipo_entrada=tipo_entrada,
+                pedido_explicito_nota=pedido_nota_explicito,
+            ):
+                continue
+        else:
+            permitidas = None
+            if tipo_entrada is not None and tipo_chave == "acao_externa":
+                permitidas = {"executar_acao"}
+            elif pedido_nota_explicito:
+                permitidas = {"ler_nota", "salvar_nota", "editar_nota"}
+            elif tipo_entrada is not None and tipo_chave not in ("conteudo_tecnico",):
+                permitidas = set(getattr(tipo_entrada, "ferramentas_sugeridas", ()) or ())
+            elif tipo_chave == "conteudo_tecnico":
+                permitidas = {"ler_nota"}
             concreto, candidatas = _selecionar_ferramenta(
-                registro, passo_abstrato, entrada_usuario, gerar_texto, contexto_recente
+                registro, passo_abstrato, entrada_usuario, gerar_texto,
+                contexto_recente, ferramentas_permitidas=permitidas,
             )
             if concreto is None:
                 #? Nenhuma ferramenta para este passo: nao executa nada,
@@ -589,6 +938,7 @@ def rodar_laco_agente(
                 and erros_seguidos < max_erros_seguidos
                 and not _eh_erro_de_confirmacao(texto_res)
                 and not texto_res.startswith("Faltam dados")
+                and plano_tipado is None
             ):
                 replans += 1
                 #? Correcao tambem e destrinchamento abstrato (sem lista):
@@ -672,7 +1022,10 @@ def rodar_laco_agente(
                 "selecoes": selecoes,
                 "passos": historico_passos,
             },
-            "sucesso": not abortado_por_erro,
+            "sucesso": (
+                all(bool((p.get("resultado") or {}).get("ok")) for p in historico_passos)
+                and not abortado_por_erro
+            ),
         }
     )
     
@@ -683,4 +1036,5 @@ def rodar_laco_agente(
         abortado_por_erro=abortado_por_erro,
         replans=replans,
         selecoes=selecoes,
+        tipo_entrada=tipo_chave,
     )
