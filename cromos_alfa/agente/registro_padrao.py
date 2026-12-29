@@ -37,6 +37,13 @@ def _ler_campo(meta: Any, chave: str, padrao: Any = _AUSENTE) -> Any:
 
     return padrao
 
+def _descricao_gatilho(meta: Any) -> str:
+    #? Palavras-chave do banco (acoes.palavras_chave) para a busca de candidatas.
+    palavras = _ler_campo(meta, "palavras_chave", None) or []
+    if isinstance(palavras, str):
+        palavras = [palavras]
+    return ", ".join(str(p) for p in list(palavras)[:10])
+
 def _extrair_flag_bool(meta: Any, *chaves: str, padrao: bool = False) -> bool:
     for chave in chaves:
         valor = _ler_campo(meta, chave, _AUSENTE)
@@ -135,6 +142,8 @@ def montar_registro(
                 argumentos_padrao={"gatilho": gatilho},
                 requer_confirmacao=requer_confirmacao,
                 ativo=ativo,
+                descricao=_descricao_gatilho(meta),
+                aceita_termo="{termo}" in str(_ler_campo(meta, "alvo", "") or "").lower(),
             )
         )
 

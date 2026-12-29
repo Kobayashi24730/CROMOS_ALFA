@@ -31,6 +31,7 @@ class ResultadoLaco:
     abortado_por_erro: bool = False
     replans: int = 0
     selecoes: int = 0
+    sem_passos: bool = False  #? True: nada a executar (conversa); o chat responde
 
 
 def _extrair_json_plano(texto: str) -> list[dict[str, Any]]:
@@ -82,11 +83,40 @@ def _descricao_do_passo(passo: dict[str, Any]) -> str:
             return valor
     return ""
 
+def _defaults_por_tipo(entrada_usuario: str) -> dict[str, Any]:
+    #? Usa o tipo de entrada (data/tipos_entrada.json) como rede de seguranca quando o 3B
+    #? esquece argumentos de nota: titulo da nota-alvo e, para "anexar", acrescentar.
+    try:
+        from cromos_alfa.agente.tipos_entrada import (
+            carregar_tipos_padrao,
+            classificar_entrada_heuristica,
+        )
+        tipo = classificar_entrada_heuristica(entrada_usuario, carregar_tipos_padrao())
+    except Exception:
+        return {}
+    if tipo is None:
+        return {}
+    padroes: dict[str, Any] = {}
+    alvo = (tipo.nota_alvo or "").strip()
+    if alvo and alvo.lower() not in ("auto", "-") and "{" not in alvo:
+        padroes["titulo"] = alvo
+    if tipo.politica_notas == "anexar":
+        padroes["anexar"] = True
+        texto = re.sub(
+            r"^\s*(?:por favor,?\s*)?(?:quero que )?(?:você |voce )?(?:poderia |pode )?me (?:lembre|lembra|lembrar)(?: de| que)?\s+",
+            "", (entrada_usuario or "").strip(), flags=re.IGNORECASE,
+        ).strip(" .!?")
+        if texto:
+            padroes["conteudo"] = f"- {texto}"
+    return padroes
+
+
 def _selecionar_ferramenta(
     registro: RegistroFerramentas,
     passo_abstrato: dict[str, Any],
     entrada_usuario: str,
     gerar_texto: GerarTextoCallback,
+    contexto_recente: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[Optional[dict[str, Any]], list[dict[str, Any]]]:
     #? Etapas 2+3: busca candidatas pela descricao do passo e deixa o modelo
     #? escolher a melhor SOMENTE entre elas. Retorna (passo_concreto, candidatas).
@@ -95,7 +125,7 @@ def _selecionar_ferramenta(
     if not candidatas:
         return None, candidatas
 
-    prompt = montar_prompt_selecao(passo_abstrato, candidatas, entrada_usuario)
+    prompt = montar_prompt_selecao(passo_abstrato, candidatas, entrada_usuario, contexto_recente)
     try:
         bruto = gerar_texto(SYSTEM_SELETOR, prompt)
     except Exception:
@@ -107,36 +137,48 @@ def _selecionar_ferramenta(
         return None, candidatas
 
     #? Validacao dura: a escolha precisa estar na lista de candidatas.
+    #? Gatilho so conta para candidatas de acao; em ferramentas comuns o campo e ignorado
+    #? (o 3B escreveu "anexar ao final" como gatilho de salvar_nota).
     gatilho_escolhido = escolha.get("gatilho")
     gatilho_norm = (
-        _normalizar_gatilho(str(gatilho_escolhido))
-        if gatilho_escolhido else ""
+        _normalizar_gatilho(str(gatilho_escolhido)) if gatilho_escolhido else ""
     )
-    valida = False
+    escolhida: Optional[dict[str, Any]] = None
     for cand in candidatas:
         if ferramenta != str(cand.get("ferramenta") or ""):
             continue
         cand_gatilho = str(cand.get("gatilho") or "")
-        if not cand_gatilho and not gatilho_norm:
-            valida = True
+        if not cand_gatilho:
+            escolhida = cand
             break
-        if cand_gatilho and gatilho_norm == _normalizar_gatilho(cand_gatilho):
-            valida = True
+        if gatilho_norm == _normalizar_gatilho(cand_gatilho):
+            escolhida = cand
             break
-    if not valida:
+    if escolhida is None:
         return None, candidatas
 
-    args_escolha = escolha.get("args") if isinstance(escolha.get("args"), dict) else {}
+    #? Argumentos permitidos = os do catalogo da ferramenta escolhida (nada de "termo" em nota).
+    permitidos = {str(k).rstrip("*") for k in (escolhida.get("args") or {})}
+    if escolhida.get("gatilho"):
+        permitidos.add("termo")  #? acoes do banco sempre aceitam termo (o executor ignora se nao usa)
     concreto: dict[str, Any] = {"ferramenta": ferramenta}
-    if gatilho_escolhido:
-        concreto["gatilho"] = str(gatilho_escolhido)
-    #? Args do passo abstrato (termo/titulo) tem prioridade; a selecao completa.
-    for chave in ("termo", "query", "busca", "titulo", "conteudo"):
-        if passo_abstrato.get(chave):
-            concreto[chave] = passo_abstrato[chave]
-    for k, v in args_escolha.items():
-        concreto.setdefault(k, v)
+    if escolhida.get("gatilho"):
+        concreto["gatilho"] = str(escolhida["gatilho"])  #? nome canonico do catalogo
+
+    def _aceitar(fonte: dict[str, Any]) -> None:
+        for k, v in fonte.items():
+            if k in permitidos and v not in (None, "") and k not in concreto:
+                concreto[k] = v
+
+    _aceitar(passo_abstrato)  #? o que o planejador extraiu tem prioridade
+    escolha_args = escolha.get("args") if isinstance(escolha.get("args"), dict) else {}
+    _aceitar(escolha_args)
+    if permitidos & {"titulo", "conteudo"}:
+        _aceitar(_defaults_por_tipo(entrada_usuario))
     return concreto, candidatas
+
+def _tem_passo_executavel(plano: list[dict[str, Any]]) -> bool:
+    return bool(plano)
 
 def _passo_ja_concreto(passo: dict[str, Any]) -> bool:
     #? Compatibilidade: plano antigo ja traz ferramenta+gatilho explicitos
@@ -315,27 +357,26 @@ def _montar_resposta_deterministica(
     contexto_modelo: list[dict[str, Any]],
     abortado_por_erro: bool,
 ) -> Optional[str]:
-    if not contexto_modelo or abortado_por_erro:
+    #? Resposta montada so com o texto dos resultados (nunca devolve JSON ao usuario).
+    if not contexto_modelo:
         return None
-    if not all(bool(item.get("ok")) for item in contexto_modelo):
-        return None
+    oks = [str(i.get("texto") or "").strip() for i in contexto_modelo if i.get("ok")]
+    falhas = [str(i.get("texto") or "").strip() for i in contexto_modelo if not i.get("ok")]
+    oks = [t for t in oks if t]
+    falhas = [t for t in falhas if t]
+    # repete-se o mesmo erro em cada tentativa: mostra uma vez
+    falhas = list(dict.fromkeys(falhas))
 
-    itens_validos = [
-        (
-            str(item.get("ferramenta") or "").strip(),
-            str(item.get("texto") or "").strip(),
-        )
-        for item in contexto_modelo
-    ]
-    itens_validos = [(f, t) for f, t in itens_validos if t]
-    if not itens_validos:
-        return None
+    partes: list[str] = list(oks)
+    if falhas:
+        faltam = [t for t in falhas if t.startswith("Faltam dados")]
+        if faltam:
+            partes.append("Não deu para fazer: " + " ".join(faltam)
+                          + " Me diga o que falta e eu tento de novo.")
+        else:
+            partes.append("Não consegui concluir: " + " ".join(falhas))
+    return "\n".join(partes) if partes else None
 
-    if len(itens_validos) == 1:
-        return itens_validos[0][1]
-    
-    linhas = [f"- {f}: {t}" if f else f"- {t}" for f, t in itens_validos]
-    return "Concluído:\n" + "\n".join(linhas)
 
 def rodar_laco_agente(
     entrada_usuario: str,
@@ -349,7 +390,12 @@ def rodar_laco_agente(
     max_erros_seguidos: int = 3,
     max_replans: int = 2,
     limite_candidatas: int = 8,
+    contexto_recente: Optional[list[dict[str, Any]]] = None,
+    delegar_conversa: bool = False,
 ) -> ResultadoLaco:
+    #? contexto_recente: ultimas mensagens ({"role","content"}) p/ resolver "isso", "o que eu falei".
+    #? delegar_conversa=True: sem nenhuma acao a executar devolve sem_passos=True e
+    #? resposta vazia, para o chat responder com a persona (em vez de eu responder aqui).
     _ = titulos_notas  #? titulos nao entram mais no prompt inicial; a busca
     #? de candidatas por descricao cobre notas quando o passo menciona nota.
     _ = limite_candidatas
@@ -357,15 +403,20 @@ def rodar_laco_agente(
     #? Etapa 1: destrinchar a frase em passos abstratos (sem ferramentas).
     prompt_plano = montar_prompt_planejamento(
         entrada_usuario=entrada_usuario,
+        contexto_recente=contexto_recente,
     )
     bruto_plano = gerar_texto(SYSTEM_PLANEJADOR, prompt_plano)
     plano = _extrair_json_plano(bruto_plano)[:max_rodadas]
+
+    if delegar_conversa and not _tem_passo_executavel(plano):
+        return ResultadoLaco(resposta="", sem_passos=True)
 
     historico_passos: list[dict[str, Any]] = []
     contexto_modelo: list[dict[str, Any]] = []
     erros_seguidos = 0
     abortado_por_erro = False
     gatilhos_vistos: set[tuple[str, str]] = set()
+    notas_gravadas: set[str] = set()
     pesquisa_ja_executada = False
     replans = 0
     selecoes = 0
@@ -381,7 +432,7 @@ def rodar_laco_agente(
         passo = passo_abstrato
         if not _passo_ja_concreto(passo_abstrato):
             concreto, candidatas = _selecionar_ferramenta(
-                registro, passo_abstrato, entrada_usuario, gerar_texto
+                registro, passo_abstrato, entrada_usuario, gerar_texto, contexto_recente
             )
             if concreto is None:
                 #? Nenhuma ferramenta para este passo: nao executa nada,
@@ -389,6 +440,16 @@ def rodar_laco_agente(
                 continue
             selecoes += 1
             passo = concreto
+
+        #? O 3B costuma gerar 2-3 passos para o mesmo pedido de nota ("criar", "anexar",
+        #? "salvar"). Depois de gravar uma nota neste turno, nao grava de novo na mesma.
+        titulo_nota = ""
+        if str(passo.get("ferramenta") or "") in ("salvar_nota", "editar_nota"):
+            titulo_nota = re.sub(
+                r"\.md$", "", str(passo.get("titulo") or "").strip(), flags=re.IGNORECASE
+            ).replace(" ", "-").lower()
+            if titulo_nota and titulo_nota in notas_gravadas:
+                continue
 
         gatilho_candidato = _normalizar_gatilho(
             str(passo.get("gatilho") or passo.get("ferramenta") or "")
@@ -407,7 +468,13 @@ def rodar_laco_agente(
                 continue
 
         #? Evita repetir exatamente o mesmo gatilho + termo no mesmo turno
-        chave_dedup = (gatilho_candidato, termo_norm)
+        #? Assinatura = todos os argumentos (antes so o termo: 3 notas diferentes com o
+        #? mesmo "termo" eram descartadas como repeticao).
+        assinatura = termo_norm or json.dumps(
+            {k: v for k, v in passo.items() if k not in ("ferramenta", "gatilho")},
+            sort_keys=True, ensure_ascii=False, default=str,
+        )
+        chave_dedup = (gatilho_candidato, assinatura)
         if gatilho_candidato and chave_dedup in gatilhos_vistos:
             continue
         if gatilho_candidato:
@@ -423,6 +490,8 @@ def rodar_laco_agente(
         ok = bool(res.get("ok", False))
         if ok and eh_pesquisa:
             pesquisa_ja_executada = True
+        if ok and titulo_nota:
+            notas_gravadas.add(titulo_nota)
         texto_res = str(res.get("texto", ""))
         #? Passo inválido DEPOIS de um sucesso neste turno é cadeia inventada
         #? pelo planejador (ex.: "abrir resultado", "clicar vídeo"). O pedido
@@ -473,6 +542,7 @@ def rodar_laco_agente(
                 replans < max_replans
                 and erros_seguidos < max_erros_seguidos
                 and not _eh_erro_de_confirmacao(texto_res)
+                and not texto_res.startswith("Faltam dados")
             ):
                 replans += 1
                 #? Correcao tambem e destrinchamento abstrato (sem lista):
@@ -505,6 +575,9 @@ def rodar_laco_agente(
             if erros_seguidos >= max_erros_seguidos:
                 abortado_por_erro = True
                 break
+
+    if delegar_conversa and not historico_passos:
+        return ResultadoLaco(resposta="", sem_passos=True, selecoes=selecoes)
 
     resposta_det = _montar_resposta_deterministica(
         contexto_modelo=contexto_modelo,

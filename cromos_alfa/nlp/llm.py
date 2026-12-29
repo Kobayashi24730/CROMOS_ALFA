@@ -11,7 +11,7 @@ from cromos_alfa.nlp.config import (
 
 #? Chamadas estruturadas (planejador/seletor/extrator) pedem JSON. Os
 #? marcadores sao os campos do pedido, nao listas de ferramentas.
-_MARCADORES_PLANEJADOR = ("PEDIDO:", "PASSO_ATUAL:", "FERRAMENTAS_CANDIDATAS:", "FATOS_CONHECIDOS:", '"passos"', '"ferramenta"')
+_MARCADORES_PLANEJADOR = ("PEDIDO:", "CONVERSA_RECENTE:", "PASSO_ATUAL:", "FERRAMENTAS_CANDIDATAS:", "FATOS_CONHECIDOS:", '"passos"', '"ferramenta"')
 _CLIENTES_CACHE: dict[tuple[str, float], ollama.Client] = {}
 
 def _resolver_host(host: Optional[str] = None) -> str:
@@ -99,6 +99,8 @@ def criar_gerador_texto(
 
         if usar_json:
             kwargs["format"] = "json"
+            #? JSON estruturado e curto: limita a saida (no 3B em CPU cada token custa ~0,25 s)
+            kwargs["options"] = {**kwargs["options"], "num_predict": 200}
 
         cliente = _obter_cliente(host=host)
         response = cliente.chat(**kwargs)

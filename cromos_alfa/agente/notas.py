@@ -274,10 +274,21 @@ def salvar_nota(
     except ValueError as exc:
         return {"ok": False, "texto": f"Título inválido: {exc}"}
 
-    modo = "atualizada" if caminho.exists() else "criada"
+    existia = caminho.exists()
+    anexar = args.get("anexar") in (True, "true", "True", "sim", 1)
+    modo = ("anexada" if anexar else "atualizada") if existia else "criada"
 
     try:
-        caminho.write_text(conteudo, encoding="utf-8")
+        if anexar and existia:
+            atual = caminho.read_text(encoding="utf-8")
+            sep = "" if (not atual or atual.endswith("\n")) else "\n"
+            novo_texto = f"{atual}{sep}{conteudo}"
+            if len(novo_texto) > MAX_CHARS_CONTEUDO:
+                return {"ok": False, "texto": "Conteúdo final excede o limite permitido."}
+            caminho.write_text(novo_texto, encoding="utf-8")
+        else:
+            caminho.parent.mkdir(parents=True, exist_ok=True)
+            caminho.write_text(conteudo, encoding="utf-8")
     except Exception as exc:
         return {
             "ok": False,
@@ -432,7 +443,7 @@ def specs_notas(
     spec_salvar = FerramentaSpec(
         nome="salvar_nota",
         descricao=(
-            "Cria ou substitui uma nota em Markdown em data/notas/. "
+            "Cria ou substitui uma nota em Markdown em data/notas/. Serve para anotar, guardar, registrar ou lembrar algo. "
             "Para ligar notas, inclua links [[Titulo da Outra Nota]] no conteudo."
         ),
         parametros={
@@ -442,6 +453,10 @@ def specs_notas(
                 "conteudo": {
                     "type": "string",
                     "description": "Texto em Markdown; use [[Titulo]] para ligar a outras notas",
+                },
+                "anexar": {
+                    "type": "boolean",
+                    "description": "true = acrescentar ao fim da nota se ela ja existir (lembretes, listas)",
                 },
             },
             "required": ["titulo", "conteudo"],

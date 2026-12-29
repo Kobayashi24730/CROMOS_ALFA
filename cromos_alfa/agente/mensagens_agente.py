@@ -18,19 +18,25 @@ e independentes, dizendo O QUE fazer em cada passo, sem escolher ferramenta
 nenhuma (você não sabe quais ferramentas existem).
 
 Responda APENAS com JSON válido no formato:
-{"passos": [{"descricao": "pesquisar gatos e cães no YouTube", "termo": "gatos & cães #1"}, {"descricao": "ler a nota de compras", "titulo": "compras"}]}
+{"passos": [{"descricao": "pesquisar gatos e cães no YouTube", "termo": "gatos engraçados"}, {"descricao": "ler a nota de compras", "titulo": "compras"}, {"descricao": "guardar na nota gostos que o usuário gosta de café", "titulo": "gostos", "conteudo": "O usuário gosta de café."}]}
 
 Regras:
 - "descricao" é a intenção do passo em linguagem natural, curta e direta
       (ex.: "abrir o YouTube", "pesquisar X no Google", "salvar uma nota com Y").
 - Preencha "termo" apenas quando o passo for uma pesquisa/busca;
-      preencha "titulo" apenas quando o passo envolver uma nota específica.
+      preencha "titulo" quando o passo envolver uma nota específica;
+      preencha "conteudo" quando o passo for guardar/anotar/lembrar alguma coisa (o texto a guardar).
+- Se o pedido se refere a algo dito antes ("coloque isso nas notas", "anota o que eu falei"),
+      use CONVERSA_RECENTE para escrever o "conteudo" real. Nunca deixe "conteudo" vazio
+      nem escreva "isso": se não der para saber o que guardar, devolva "passos": [].
 - NÃO invente nomes de ferramentas, funções ou gatilhos: eles não fazem
       parte do seu trabalho nesta etapa.
 - Para perguntas gerais/históricas sem nenhuma ação prática, use
       "passos": [] e a resposta vem no turno final.
-- Máximo de 3 passos. Um pedido de uma única pesquisa gera exatamente
-      1 passo; nunca gere uma segunda pesquisa para o mesmo pedido.
+- Máximo de 3 passos. Um pedido de uma única ação gera exatamente 1 passo.
+      Nunca repita o mesmo passo com outras palavras (criar, anexar e salvar um
+      lembrete é UM passo só) e nunca gere uma segunda pesquisa para o mesmo pedido.
+- Não copie texto de TIPOS_DE_ENTRADA para a descrição do passo.
 - Não interprete números, hashtags ou partes do termo pesquisado como
       novos passos. Não invente ações complementares.
 - Preserve acentos, caracteres especiais e números no termo.
@@ -52,6 +58,7 @@ Regras:
       "gatilho" é null e "ferramenta" é o nome da ferramenta.
 - Preencha "args" com os argumentos do passo (termo da pesquisa, título
       da nota, conteúdo) preservando acentos, números e caracteres especiais.
+      Se a ferramenta pede "conteudo" e o passo não traz, tire de CONVERSA_RECENTE.
       Separe o termo da pesquisa do nome da plataforma (ex.: termo "gatos",
       plataforma YouTube vai na escolha da ferramenta, não no termo).
 - Se nenhuma candidata executar o passo, responda {"ferramenta": null}.
@@ -93,9 +100,23 @@ Se não houver fato novo, responda {"fatos": []}.
 """
 
 
-def montar_prompt_planejamento(entrada_usuario: str) -> str:
-    # Etapa 1: só o pedido (contexto) + resumo compacto dos tipos de
-    # entrada (data/tipos_entrada.json). Nenhuma lista de ferramentas aqui.
+def _bloco_conversa(contexto_recente: list[dict] | None, limite: int = 4) -> str:
+    #? Ultimas mensagens (curtas) para o modelo resolver "isso", "o que eu falei"...
+    linhas = []
+    for m in list(contexto_recente or [])[-limite:]:
+        papel = "usuario" if m.get("role") == "user" else "assistente"
+        texto = " ".join(str(m.get("content") or "").split())[:240]
+        if texto:
+            linhas.append(f"{papel}: {texto}")
+    return "CONVERSA_RECENTE:\n" + "\n".join(linhas) + "\n" if linhas else ""
+
+
+def montar_prompt_planejamento(
+    entrada_usuario: str,
+    contexto_recente: list[dict] | None = None,
+) -> str:
+    # Etapa 1: o pedido + conversa recente + resumo dos tipos de entrada.
+    # Nenhuma lista de ferramentas aqui.
     bloco = ""
     try:
         from cromos_alfa.agente.tipos_entrada import (
@@ -105,20 +126,21 @@ def montar_prompt_planejamento(entrada_usuario: str) -> str:
         bloco = resumir_tipos_para_prompt(carregar_tipos_padrao())
     except Exception:
         bloco = ""
-    if bloco:
-        return f"{bloco}\nPEDIDO: {entrada_usuario}"
-    return f"PEDIDO: {entrada_usuario}"
+    prefixo = (f"{bloco}\n" if bloco else "") + _bloco_conversa(contexto_recente)
+    return f"{prefixo}PEDIDO: {entrada_usuario}"
 
 
 def montar_prompt_selecao(
     passo: dict,
     candidatas: list[dict],
     entrada_usuario: str,
+    contexto_recente: list[dict] | None = None,
 ) -> str:
     # Etapa 3: só as candidatas DESTE passo + o passo destrinchado.
     passo_txt = json.dumps(passo, ensure_ascii=False)
     candidatas_txt = json.dumps(candidatas, ensure_ascii=False)
     return (
+        f"{_bloco_conversa(contexto_recente)}"
         f"PEDIDO: {entrada_usuario}\n"
         f"PASSO_ATUAL: {passo_txt}\n"
         f"FERRAMENTAS_CANDIDATAS: {candidatas_txt}"

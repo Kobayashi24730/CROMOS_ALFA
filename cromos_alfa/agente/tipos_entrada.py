@@ -113,14 +113,25 @@ def classificar_entrada_heuristica(texto: str, tipos: list[TipoEntrada]) -> Tipo
     return melhor
 
 
+_POLITICA_TEXTO = {
+    "anexar": "guardar acrescentando ao fim da nota {alvo}",
+    "atualizar_ou_remover": "atualizar ou remover da nota {alvo}",
+    "somente_leitura": "so consultar as notas, nao guardar nada",
+    "criar_ou_editar_3a_pessoa": "guardar na nota {alvo}, escrito em terceira pessoa",
+    "editar_secao": "guardar na nota {alvo}",
+    "nao_salvar": "nao guardar nada, so executar ou responder",
+}
+
+
 def resumir_tipos_para_prompt(tipos: list[TipoEntrada]) -> str:
-    #? Resumo compacto p/ o planejador: so chave + politica + alvo + 1 exemplo.
-    #? NUNCA o JSON inteiro (modelo local pequeno perde foco com JSON longo).
+    #? Resumo compacto p/ o planejador, em portugues corrido: os rotulos internos
+    #? (politica_notas) NAO aparecem, porque o 3B os copiava para as descricoes dos passos.
     if not tipos:
         return ""
     linhas = []
     for tipo in tipos:
         exemplo = tipo.exemplos_positivos[0] if tipo.exemplos_positivos else ""
-        alvo = tipo.nota_alvo or "-"
-        linhas.append(f"- {tipo.chave} | notas:{tipo.politica_notas} | alvo:{alvo} | ex: {exemplo}")
+        alvo = tipo.nota_alvo if tipo.nota_alvo and tipo.nota_alvo != "auto" else "adequada"
+        modelo = _POLITICA_TEXTO.get(tipo.politica_notas, tipo.politica_notas)
+        linhas.append(f'- "{exemplo}" -> {modelo.format(alvo=alvo)}')
     return "TIPOS_DE_ENTRADA:\n" + "\n".join(linhas)

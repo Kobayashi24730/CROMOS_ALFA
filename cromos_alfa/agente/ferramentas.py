@@ -59,6 +59,27 @@ class GatilhoRegra:
     argumentos_padrao: dict[str, Any] = field(default_factory=dict)
     requer_confirmacao: Optional[bool] = None
     ativo: bool = True
+    descricao: str = ""         #? texto do banco (palavras-chave) que alimenta a busca de candidatas
+    aceita_termo: bool = False  #? True quando a acao usa {termo} (pesquisas)
+
+
+def _args_resumo(parametros: dict[str, Any]) -> dict[str, str]:
+    #? {"titulo*": "Titulo da nota", "conteudo*": "..."}  (* = obrigatorio).
+    #? O seletor PRECISA ver os nomes dos argumentos; sem isso ele inventa ("termo").
+    props = (parametros or {}).get("properties") or {}
+    obrig = set((parametros or {}).get("required") or [])
+    resumo: dict[str, str] = {}
+    for nome, info in props.items():
+        ajuda = str(info.get("description") or "") if isinstance(info, dict) else ""
+        resumo[f"{nome}{'*' if nome in obrig else ''}"] = ajuda[:70]
+    return resumo
+
+
+def _sem_acento(texto: str) -> str:
+    import unicodedata
+
+    base = unicodedata.normalize("NFD", str(texto or "").lower())
+    return "".join(c for c in base if unicodedata.category(c) != "Mn")
 
 
 def normalizar_resultado(retorno: Any) -> ResultadoFerramenta:
@@ -168,6 +189,8 @@ class RegistroFerramentas:
             argumentos_padrao=dict(regra.argumentos_padrao),
             requer_confirmacao=regra.requer_confirmacao,
             ativo=regra.ativo,
+            descricao=regra.descricao,
+            aceita_termo=regra.aceita_termo,
         )
 
     def resolver_gatilho(self, gatilho: str) -> Optional[tuple[FerramentaRuntime, GatilhoRegra]]:
@@ -229,12 +252,17 @@ class RegistroFerramentas:
         #? sugeridas do tipo classificado ganham bonus; em tipos
         #? "nao_salvar" (conteudo_tecnico/acao_externa), salvar_nota sai da
         #? lista salvo pedido explicito de salvar no proprio passo.
-        consulta = (descricao_passo or "").lower()
-        tokens = [t for t in re.findall(r"[a-zà-ú0-9]+", consulta) if len(t) >= 3]
+        consulta = _sem_acento(descricao_passo or "")
+        tokens = [t for t in re.findall(r"[a-z0-9]+", consulta) if len(t) >= 3]
 
         def _score(texto: str) -> int:
-            alvo = (texto or "").lower()
-            return sum(1 for tok in tokens if tok in alvo)
+            #? igual ou mesmo radical de 4 letras (abre/abrir, lembra/lembrete...)
+            alvo = [w for w in re.findall(r"[a-z0-9]+", _sem_acento(texto or "")) if len(w) >= 3]
+            total = 0
+            for tok in set(tokens):
+                if any(tok == w or (len(tok) >= 4 and len(w) >= 4 and tok[:4] == w[:4]) for w in alvo):
+                    total += 1
+            return total
 
         sugeridas: set[str] = set()
         bloquear_salvar = False
@@ -266,22 +294,27 @@ class RegistroFerramentas:
                 "ferramenta": rt.nome,
                 "gatilho": None,
                 "descricao": rt.descricao,
+                "args": _args_resumo(rt.parametros),
             }))
 
         for chave, regra in self._gatilhos.items():
             if not regra.ativo:
                 continue
-            pontos = _score(chave.replace("_", " "))
+            pontos = 2 * _score(chave.replace("_", " ")) + _score(regra.descricao)
             if regra.ferramenta in sugeridas or chave in sugeridas:
                 pontos += 10
             candidatas.append((pontos, {
                 "ferramenta": regra.ferramenta,
                 "gatilho": chave,
-                "descricao": chave.replace("_", " ").lower(),
+                "descricao": (chave.replace("_", " ").lower()
+                              + (f" ({regra.descricao})" if regra.descricao else "")),
+                "args": {"termo*": "o que pesquisar"} if regra.aceita_termo else {},
             }))
 
         candidatas.sort(key=lambda item: -item[0])
-        return [c for _pontos, c in candidatas[:limite]]
+        #? Sem pontuacao = sem relacao com o passo: nao entra na lista (antes a lista
+        #? era "completada" com acoes aleatorias, e o replan chegou a abrir o Google).
+        return [c for pontos, c in candidatas if pontos > 0][:limite]
 
     def executar(
         self,
@@ -318,6 +351,17 @@ class RegistroFerramentas:
                 args_limpos = decodificado
             else:
                 args_limpos = dict(*args)
+
+            #? Dados obrigatorios faltando: erro claro ANTES de pedir confirmacao ou executar.
+            faltando = [
+                k for k in (rt.parametros.get("required") or [])
+                if args_limpos.get(k) is None or args_limpos.get(k) == ""
+            ]
+            if faltando:
+                return {
+                    "ok": False,
+                    "texto": f"Faltam dados para '{rt.nome}': {', '.join(faltando)}.",
+                }
 
             if exige_conf:
                 if confirmar is None or not confirmar(rt.nome, args_limpos, True):
