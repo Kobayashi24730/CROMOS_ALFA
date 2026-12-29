@@ -1,34 +1,82 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from pathlib import Path
 from typing import Any, Optional
 
 from cromos_alfa.agente.ferramentas import FerramentaSpec, ResultadoFerramenta
 
+
 def _pasta_notas_padrao() -> Path:
-    #? Ancorada na raiz do projeto (BASE_DIR/data/notas), nao no cwd do processo.
+    # Ancorada na raiz do projeto (BASE_DIR/data/notas), nao no cwd do processo.
     try:
         from cromos_alfa.nlp.config import DATA_DIR
         return DATA_DIR / "notas"
     except Exception:
         return Path(__file__).resolve().parents[2] / "data" / "notas"
 
+
 PASTA_NOTAS_PADRAO = _pasta_notas_padrao()
 MAX_CHARS_TITULO = 80
 MAX_CHARS_CONTEUDO = 50_000
 MAX_LINKS_POR_NOTA = 50
 
-#? _pasta_notas NAO vem de args (o planejador nao pode injetar caminho);
-#? so via wrapper em specs_notas(pasta=...) / parametro _pasta dos handlers.
+# _pasta_notas NAO vem de args (o planejador nao pode injetar caminho);
+# so via wrapper em specs_notas(pasta=...) / parametro _pasta dos handlers.
 def _resolver_pasta_notas(pasta: Optional[Path] = None) -> Path:
     base = Path(pasta) if pasta is not None else PASTA_NOTAS_PADRAO
     resolvida = base.resolve()
     resolvida.mkdir(parents=True, exist_ok=True)
     return resolvida
 
+
+def _normalizar_texto_busca(texto: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", (texto or "").lower())
+    sem_acentos = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return sem_acentos
+
+
+def _listar_arquivos_md(base: Path) -> list[Path]:
+    arquivos: list[Path] = []
+    for arq in sorted(base.rglob("*.md"), key=lambda p: str(p).lower()):
+        if not arq.is_file():
+            continue
+        try:
+            resolvido = arq.resolve()
+        except OSError:
+            continue
+        if resolvido.is_relative_to(base):
+            arquivos.append(resolvido)
+    return arquivos
+
+
+def buscar_nota_relacionada(
+    consulta: str,
+    pasta: Optional[Path] = None,
+    *,
+    min_pontos: int = 2,
+) -> Optional[Path]:
+    base = _resolver_pasta_notas(pasta)
+    consulta_norm = _normalizar_texto_busca(consulta)
+    tokens = [t for t in re.findall(r"[a-z0-9]+", consulta_norm) if len(t) >= 3]
+    if not tokens:
+        return None
+
+    melhor: Optional[Path] = None
+    melhor_pontos = 0
+    for arq in _listar_arquivos_md(base):
+        rel = _normalizar_texto_busca(arq.relative_to(base).as_posix())
+        conteudo = _normalizar_texto_busca(_ler_conteudo_nota(arq))
+        pontos = sum(2 for tok in tokens if tok in rel) + sum(1 for tok in tokens if tok in conteudo)
+        if pontos > melhor_pontos:
+            melhor_pontos = pontos
+            melhor = arq
+    return melhor if melhor_pontos >= min_pontos else None
+
+
 def sanitizar_titulo_nota(titulo: Any) -> str:
-    #? Sanitiza o título para impedir path traversal e caracteres inválidos.
+    # Sanitiza o título para impedir path traversal e caracteres inválidos.
     if not isinstance(titulo, str):
         raise ValueError("Título da nota deve ser texto.")
 
@@ -36,15 +84,15 @@ def sanitizar_titulo_nota(titulo: Any) -> str:
     if not bruto:
         raise ValueError("Título da nota não pode ser vazio.")
 
-    #? Bloqueia separadores explícitos e drive letters antes de normalizar
+    # Bloqueia separadores explícitos e drive letters antes de normalizar
     if "/" in bruto or "\\" in bruto or ":" in bruto or "\x00" in bruto:
         raise ValueError("Título da nota contém caracteres de caminho proibidos.")
 
-    #? Remove extensão .md se o modelo incluir
+    # Remove extensão .md se o modelo incluir
     if bruto.lower().endswith(".md"):
         bruto = bruto[:-3].strip()
 
-    #? Troca espaços/pontuação insegura por hífen, mantendo letras, números, _ e -
+    # Troca espaços/pontuação insegura por hífen, mantendo letras, números, _ e -
     slug = re.sub(r"[^\w\s-]", "", bruto, flags=re.UNICODE)
     slug = re.sub(r"[-\s]+", "-", slug).strip("._- ")
 
@@ -52,6 +100,7 @@ def sanitizar_titulo_nota(titulo: Any) -> str:
         raise ValueError("Título da nota inválido após sanitização.")
 
     return slug[:MAX_CHARS_TITULO]
+
 
 def _caminho_nota_seguro(titulo: Any, pasta: Optional[Path] = None) -> tuple[str, Path]:
     base = _resolver_pasta_notas(pasta)
@@ -63,10 +112,12 @@ def _caminho_nota_seguro(titulo: Any, pasta: Optional[Path] = None) -> tuple[str
 
     return slug, destino
 
+
 _RE_LINK = re.compile(r"\[\[([^\]\n]{1,120})\]\]")
 
+
 def extrair_links(conteudo: str) -> list[str]:
-    #? Extrai links [[Titulo]] (com alias [[Titulo|texto]] -> guarda o titulo).
+    # Extrai links [[Titulo]] (com alias [[Titulo|texto]] -> guarda o titulo).
     links: list[str] = []
     vistos: set[str] = set()
     for bruto in _RE_LINK.findall(conteudo or ""):
@@ -82,26 +133,29 @@ def extrair_links(conteudo: str) -> list[str]:
             links.append(slug)
     return links[:MAX_LINKS_POR_NOTA]
 
+
 def _ler_conteudo_nota(caminho: Path) -> str:
     try:
         return caminho.read_text(encoding="utf-8")
     except Exception:
         return ""
 
+
 def backlinks_de(titulo: Any, pasta: Optional[Path] = None) -> list[str]:
-    #? Notas que linkam para `titulo` via [[titulo]] (grafo reverso simples).
+    # Notas que linkam para `titulo` via [[titulo]] (grafo reverso recursivo).
     try:
         alvo = sanitizar_titulo_nota(titulo)
     except ValueError:
         return []
     base = _resolver_pasta_notas(pasta)
     reversos: list[str] = []
-    for arq in sorted(base.glob("*.md"), key=lambda p: p.name.lower()):
-        if not arq.is_file() or arq.stem == alvo:
+    for arq in _listar_arquivos_md(base):
+        if arq.stem == alvo:
             continue
         if alvo in extrair_links(_ler_conteudo_nota(arq)):
             reversos.append(arq.stem)
     return reversos
+
 
 def _bloco_backlinks(slug: str, pasta: Optional[Path] = None) -> str:
     reversos = backlinks_de(slug, pasta=pasta)
@@ -110,44 +164,72 @@ def _bloco_backlinks(slug: str, pasta: Optional[Path] = None) -> str:
     itens = "\n".join(f"- [[{r}]]" for r in reversos)
     return f"\n\n---\n**Notas que linkam para ca:**\n{itens}"
 
+
+def _existe_nota_em_subpastas(slug: str, base: Path) -> bool:
+    if (base / f"{slug}.md").is_file():
+        return True
+    return any(arq.stem == slug for arq in _listar_arquivos_md(base))
+
+
 def _links_quebrados(links: list[str], pasta: Optional[Path] = None) -> list[str]:
     base = _resolver_pasta_notas(pasta)
-    return [link for link in links if not (base / f"{link}.md").is_file()]
+    return [link for link in links if not _existe_nota_em_subpastas(link, base)]
+
 
 def titulos_notas(pasta: Optional[Path] = None) -> list[str]:
-    #? Lista os títulos (sem .md) disponíveis para o planejador do laco.py.
+    # Lista os títulos (sem .md) disponíveis em data/notas/ e subpastas.
     base = _resolver_pasta_notas(pasta)
     titulos: list[str] = []
+    vistos: set[str] = set()
 
-    for arq in sorted(base.iterdir(), key=lambda p: p.name.lower()):
-        if not arq.is_file() or arq.suffix.lower() != ".md":
-            continue
-        destino = arq.resolve()
-        if not destino.is_relative_to(base):
-            continue
-        titulos.append(arq.stem)
+    for arq in _listar_arquivos_md(base):
+        if arq.stem not in vistos:
+            vistos.add(arq.stem)
+            titulos.append(arq.stem)
 
     return titulos
+
+
+def _resolver_caminho_existente_ou_padrao(
+    titulo_raw: Any,
+    pasta: Optional[Path] = None,
+    *,
+    consulta_fallback: str = "",
+) -> tuple[str, Path, bool]:
+    slug, caminho = _caminho_nota_seguro(titulo_raw, pasta=pasta)
+    if caminho.exists() and caminho.is_file():
+        return slug, caminho, True
+
+    base = _resolver_pasta_notas(pasta)
+    candidato = buscar_nota_relacionada(consulta_fallback or slug, pasta=base)
+    if candidato is not None and candidato.is_file():
+        return candidato.stem, candidato, True
+
+    return slug, caminho, False
+
 
 def ler_nota(
     args: dict[str, Any], entrada_usuario: str = "", _pasta: Optional[Path] = None
 ) -> ResultadoFerramenta:
-    _ = entrada_usuario
     pasta_override = _pasta
     titulo_raw = args.get("titulo") or args.get("nome")
 
     try:
-        slug, caminho = _caminho_nota_seguro(titulo_raw, pasta=pasta_override)
+        slug, caminho, encontrou = _resolver_caminho_existente_ou_padrao(
+            titulo_raw,
+            pasta=pasta_override,
+            consulta_fallback=f"{titulo_raw or ''} {entrada_usuario}".strip(),
+        )
     except ValueError as exc:
         return {"ok": False, "texto": f"Título inválido: {exc}"}
 
-    if not caminho.exists() or not caminho.is_file():
+    if not encontrou:
         return {
             "ok": False,
             "texto": f"Nota '{slug}' não encontrada.",
             "dados": {"titulo": slug},
         }
-    
+
     try:
         conteudo = caminho.read_text(encoding="utf-8")
     except Exception as exc:
@@ -171,6 +253,7 @@ def ler_nota(
             "backlinks": reversos,
         },
     }
+
 
 def salvar_nota(
     args: dict[str, Any], entrada_usuario: str = "", _pasta: Optional[Path] = None
@@ -216,21 +299,25 @@ def salvar_nota(
         },
     }
 
+
 def editar_nota(
     args: dict[str, Any], entrada_usuario: str = "", _pasta: Optional[Path] = None
 ) -> ResultadoFerramenta:
-    _ = entrada_usuario
     pasta_override = _pasta
     titulo_raw = args.get("titulo") or args.get("nome")
     modo = str(args.get("modo") or "substituir").strip().lower()
     substituir_tudo = bool(args.get("substituir_tudo", False))
 
     try:
-        slug, caminho = _caminho_nota_seguro(titulo_raw, pasta=pasta_override)
+        slug, caminho, encontrou = _resolver_caminho_existente_ou_padrao(
+            titulo_raw,
+            pasta=pasta_override,
+            consulta_fallback=f"{titulo_raw or ''} {entrada_usuario}".strip(),
+        )
     except ValueError as exc:
         return {"ok": False, "texto": f"Título inválido: {exc}"}
 
-    if not caminho.exists() or not caminho.is_file():
+    if not encontrou:
         return {
             "ok": False,
             "texto": f"Nota '{slug}' não encontrada para editar.",
@@ -311,12 +398,13 @@ def editar_nota(
         },
     }
 
+
 def specs_notas(
     pasta: Optional[Path] = None,
 ) -> tuple[FerramentaSpec, FerramentaSpec, FerramentaSpec]:
-    #? Retorna os specs prontos para registrar em RegistroFerramentas.
-    #? `pasta` (testes) e fixada via wrapper aqui, nunca via args do modelo.
-    
+    # Retorna os specs prontos para registrar em RegistroFerramentas.
+    # `pasta` (testes) e fixada via wrapper aqui, nunca via args do modelo.
+
     def _com_pasta(fn):
         if pasta is None:
             return fn
@@ -325,7 +413,7 @@ def specs_notas(
             return fn(args, entrada_usuario, _pasta=pasta)
 
         return _wrapped
-    
+
     spec_ler = FerramentaSpec(
         nome="ler_nota",
         descricao=(
@@ -344,8 +432,8 @@ def specs_notas(
     spec_salvar = FerramentaSpec(
         nome="salvar_nota",
         descricao=(
-            "Cria ou substitui uma nota em Markdown em data/notas/. ",
-            "Para ligar notas, inclua links [[Titulo da Outra Nota]] no conteudo.",
+            "Cria ou substitui uma nota em Markdown em data/notas/. "
+            "Para ligar notas, inclua links [[Titulo da Outra Nota]] no conteudo."
         ),
         parametros={
             "type": "object",
@@ -358,7 +446,7 @@ def specs_notas(
             },
             "required": ["titulo", "conteudo"],
         },
-        handler = _com_pasta(salvar_nota),
+        handler=_com_pasta(salvar_nota),
     )
     spec_editar = FerramentaSpec(
         nome="editar_nota",

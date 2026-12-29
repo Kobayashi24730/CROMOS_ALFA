@@ -82,29 +82,30 @@ long long EventoRepository::registrar_completo(
 ) {
     pqxx::work txn(db.getConnection());
 
-    const std::string ferramenta_efetiva = ferramenta.empty() ? (acao == "nenhuma" ? "" : acao) : ferramenta;
-    const std::string args_efetivos = argumentos_json.empty() ? "{}" : argumentos_json;
-    const std::string res_efetivos = resultado_json.empty() ? "{}" : resultado_json;
+    const std::string ferramenta_efetiva =
+        ferramenta.empty() ? (acao == "nenhuma" ? "" : acao) : ferramenta;
+    const std::string args_efetivos =
+        argumentos_json.empty() ? "{}" : argumentos_json;
+    const std::string res_efetivos =
+        resultado_json.empty() ? "{}" : resultado_json;
 
-    auto row = txn.exec(
+    auto row = txn.exec_params1(
         "INSERT INTO public.eventos_execucao ("
-        "    entrada, resposta, acao, sucesso, "
+        "    entrada_usuario, resposta_ia, acao_disparada, sucesso, "
         "    ferramenta, argumentos_json, resultado_json"
         ") VALUES ("
         "    $1, $2, $3, $4, "
         "    NULLIF($5, ''), $6::jsonb, $7::jsonb"
         ") "
         "RETURNING id",
-        pqxx::params{
-            entrada,
-            resposta,
-            acao,
-            sucesso,
-            ferramenta_efetiva,
-            args_efetivos,
-            res_efetivos
-        }
-    ).one_row();
+        entrada,
+        resposta,
+        acao,
+        sucesso,
+        ferramenta_efetiva,
+        args_efetivos,
+        res_efetivos
+    );
 
     txn.commit();
     return row[0].as<long long>();

@@ -1,0 +1,1025 @@
+diff --git a/cromos_alfa/agente/ferramentas.py b/cromos_alfa/agente/ferramentas.py
+index 6310dc6..25ce860 100644
+--- a/cromos_alfa/agente/ferramentas.py
++++ b/cromos_alfa/agente/ferramentas.py
+@@ -1,4 +1,5 @@
+ import json
++import re
+ from dataclasses import dataclass, field
+ from typing import Any, Callable, Optional, TypedDict
+ 
+@@ -220,6 +221,69 @@ class RegistroFerramentas:
+     def gatilhos_ativos(self) -> list[str]:
+         return sorted(k for k, v in self._gatilhos.items() if v.ativo)
+ 
++    def buscar_candidatas(self, descricao_passo: str, limite: int = 8) -> list[dict[str, Any]]:
++        #? Etapa 2 do fluxo: a partir da descricao ABSTRATA do passo (sem o
++        #? modelo conhecer ferramentas), devolve as candidatas provaveis:
++        #? ferramentas Python (ler_nota, salvar_nota...) e gatilhos do banco
++        #? via executar_acao. O modelo escolhe a melhor so entre estas.
++        #? Sinal de tipos de entrada (data/tipos_entrada.json): ferramentas
++        #? sugeridas do tipo classificado ganham bonus; em tipos
++        #? "nao_salvar" (conteudo_tecnico/acao_externa), salvar_nota sai da
++        #? lista salvo pedido explicito de salvar no proprio passo.
++        consulta = (descricao_passo or "").lower()
++        tokens = [t for t in re.findall(r"[a-zà-ú0-9]+", consulta) if len(t) >= 3]
++
++        def _score(texto: str) -> int:
++            alvo = (texto or "").lower()
++            return sum(1 for tok in tokens if tok in alvo)
++
++        sugeridas: set[str] = set()
++        bloquear_salvar = False
++        try:
++            from cromos_alfa.agente.tipos_entrada import (
++                carregar_tipos_padrao,
++                classificar_entrada_heuristica,
++            )
++            tipo = classificar_entrada_heuristica(descricao_passo, carregar_tipos_padrao())
++            if tipo is not None:
++                sugeridas = set(tipo.ferramentas_sugeridas)
++                bloquear_salvar = tipo.politica_notas == "nao_salvar" and not any(
++                    p in consulta for p in ("salva", "salvar", "anota", "anotar", "registra")
++                )
++        except Exception:
++            sugeridas = set()
++            bloquear_salvar = False
++
++        candidatas: list[tuple[int, dict[str, Any]]] = []
++        for rt in self._runtimes.values():
++            if not rt.ativo or rt.nome == "executar_acao":
++                continue
++            if bloquear_salvar and rt.nome == "salvar_nota":
++                continue
++            pontos = _score(f"{rt.nome} {rt.descricao}")
++            if rt.nome in sugeridas:
++                pontos += 10
++            candidatas.append((pontos, {
++                "ferramenta": rt.nome,
++                "gatilho": None,
++                "descricao": rt.descricao,
++            }))
++
++        for chave, regra in self._gatilhos.items():
++            if not regra.ativo:
++                continue
++            pontos = _score(chave.replace("_", " "))
++            if regra.ferramenta in sugeridas or chave in sugeridas:
++                pontos += 10
++            candidatas.append((pontos, {
++                "ferramenta": regra.ferramenta,
++                "gatilho": chave,
++                "descricao": chave.replace("_", " ").lower(),
++            }))
++
++        candidatas.sort(key=lambda item: -item[0])
++        return [c for _pontos, c in candidatas[:limite]]
++
+     def executar(
+         self,
+         nome: str,
+@@ -287,4 +351,4 @@ class RegistroFerramentas:
+             entrada_usuario=entrada_usuario,
+             confirmar=confirmar,
+             requer_confirmacao_override=exige_conf,
+-        )
+\ No newline at end of file
++        )
+diff --git a/cromos_alfa/agente/laco.py b/cromos_alfa/agente/laco.py
+index a39df64..dfb48ef 100644
+--- a/cromos_alfa/agente/laco.py
++++ b/cromos_alfa/agente/laco.py
+@@ -13,6 +13,8 @@ from cromos_alfa.agente.ferramentas import (
+ from cromos_alfa.agente.mensagens_agente import (
+     SYSTEM_REPLANEJADOR,
+     SYSTEM_PLANEJADOR,
++    SYSTEM_SELETOR,
++    montar_prompt_selecao,
+     montar_prompt_replanejamento,
+     montar_prompt_planejamento,
+ )
+@@ -28,6 +30,7 @@ class ResultadoLaco:
+     erros_seguidos: int = 0
+     abortado_por_erro: bool = False
+     replans: int = 0
++    selecoes: int = 0
+ 
+ 
+ def _extrair_json_plano(texto: str) -> list[dict[str, Any]]:
+@@ -56,6 +59,90 @@ def _extrair_json_plano(texto: str) -> list[dict[str, Any]]:
+ 
+     return [p for p in passos if isinstance(p, dict)]
+ 
++def _extrair_json_objeto(texto: str) -> dict[str, Any]:
++    bruto = (texto or "").strip()
++    if not bruto:
++        return {}
++    bruto = re.sub(r"^```(?:json)?\s*|\s*```$", "", bruto, flags=re.IGNORECASE | re.DOTALL).strip()
++    match = re.search(r"\{.*\}", bruto, flags=re.DOTALL)
++    if not match:
++        return {}
++    try:
++        dados = json.loads(match.group(0))
++    except json.JSONDecodeError:
++        return {}
++    return dados if isinstance(dados, dict) else {}
++
++def _descricao_do_passo(passo: dict[str, Any]) -> str:
++    #? Etapa 1 gera descricao abstrata; falls back para os campos legados
++    #? (gatilho/ferramenta) para nao quebrar planos no formato antigo.
++    for chave in ("descricao", "intencao", "acao", "gatilho", "ferramenta"):
++        valor = str(passo.get(chave) or "").strip()
++        if valor:
++            return valor
++    return ""
++
++def _selecionar_ferramenta(
++    registro: RegistroFerramentas,
++    passo_abstrato: dict[str, Any],
++    entrada_usuario: str,
++    gerar_texto: GerarTextoCallback,
++) -> tuple[Optional[dict[str, Any]], list[dict[str, Any]]]:
++    #? Etapas 2+3: busca candidatas pela descricao do passo e deixa o modelo
++    #? escolher a melhor SOMENTE entre elas. Retorna (passo_concreto, candidatas).
++    descricao = _descricao_do_passo(passo_abstrato)
++    candidatas = registro.buscar_candidatas(descricao)
++    if not candidatas:
++        return None, candidatas
++
++    prompt = montar_prompt_selecao(passo_abstrato, candidatas, entrada_usuario)
++    try:
++        bruto = gerar_texto(SYSTEM_SELETOR, prompt)
++    except Exception:
++        return None, candidatas
++    escolha = _extrair_json_objeto(bruto)
++
++    ferramenta = str(escolha.get("ferramenta") or "").strip()
++    if not ferramenta or ferramenta.lower() == "null":
++        return None, candidatas
++
++    #? Validacao dura: a escolha precisa estar na lista de candidatas.
++    gatilho_escolhido = escolha.get("gatilho")
++    gatilho_norm = (
++        _normalizar_gatilho(str(gatilho_escolhido))
++        if gatilho_escolhido else ""
++    )
++    valida = False
++    for cand in candidatas:
++        if ferramenta != str(cand.get("ferramenta") or ""):
++            continue
++        cand_gatilho = str(cand.get("gatilho") or "")
++        if not cand_gatilho and not gatilho_norm:
++            valida = True
++            break
++        if cand_gatilho and gatilho_norm == _normalizar_gatilho(cand_gatilho):
++            valida = True
++            break
++    if not valida:
++        return None, candidatas
++
++    args_escolha = escolha.get("args") if isinstance(escolha.get("args"), dict) else {}
++    concreto: dict[str, Any] = {"ferramenta": ferramenta}
++    if gatilho_escolhido:
++        concreto["gatilho"] = str(gatilho_escolhido)
++    #? Args do passo abstrato (termo/titulo) tem prioridade; a selecao completa.
++    for chave in ("termo", "query", "busca", "titulo", "conteudo"):
++        if passo_abstrato.get(chave):
++            concreto[chave] = passo_abstrato[chave]
++    for k, v in args_escolha.items():
++        concreto.setdefault(k, v)
++    return concreto, candidatas
++
++def _passo_ja_concreto(passo: dict[str, Any]) -> bool:
++    #? Compatibilidade: plano antigo ja traz ferramenta+gatilho explicitos
++    #? e a ferramenta existe no registro -> executa direto, sem selecao.
++    return bool(str(passo.get("ferramenta") or "").strip())
++
+ def _emitir_evento(
+     registrar_evento: Optional[RegistrarEventoCallback],
+     evento: dict[str, Any],
+@@ -261,14 +348,15 @@ def rodar_laco_agente(
+     max_rodadas: int = 3,
+     max_erros_seguidos: int = 3,
+     max_replans: int = 2,
++    limite_candidatas: int = 8,
+ ) -> ResultadoLaco:
+-    gatilhos_ativos = registro.gatilhos_ativos()
+-    notas_lista = list(titulos_notas or [])
++    _ = titulos_notas  #? titulos nao entram mais no prompt inicial; a busca
++    #? de candidatas por descricao cobre notas quando o passo menciona nota.
++    _ = limite_candidatas
+ 
++    #? Etapa 1: destrinchar a frase em passos abstratos (sem ferramentas).
+     prompt_plano = montar_prompt_planejamento(
+         entrada_usuario=entrada_usuario,
+-        gatilhos_ativos=gatilhos_ativos,
+-        titulos_notas=notas_lista,
+     )
+     bruto_plano = gerar_texto(SYSTEM_PLANEJADOR, prompt_plano)
+     plano = _extrair_json_plano(bruto_plano)[:max_rodadas]
+@@ -280,12 +368,28 @@ def rodar_laco_agente(
+     gatilhos_vistos: set[tuple[str, str]] = set()
+     pesquisa_ja_executada = False
+     replans = 0
++    selecoes = 0
+     fila: list[dict[str, Any]] = list(plano)
+     rodada = 0
+ 
+     while fila:
+-        passo = fila.pop(0)
++        passo_abstrato = fila.pop(0)
+         rodada += 1
++
++        #? Etapas 2+3: buscar candidatas e o modelo escolhe a melhor.
++        #? (Plano legado ja concreto e aceito direto por compatibilidade.)
++        passo = passo_abstrato
++        if not _passo_ja_concreto(passo_abstrato):
++            concreto, candidatas = _selecionar_ferramenta(
++                registro, passo_abstrato, entrada_usuario, gerar_texto
++            )
++            if concreto is None:
++                #? Nenhuma ferramenta para este passo: nao executa nada,
++                #? nao conta erro (o turno final responde sem acao).
++                continue
++            selecoes += 1
++            passo = concreto
++
+         gatilho_candidato = _normalizar_gatilho(
+             str(passo.get("gatilho") or passo.get("ferramenta") or "")
+         )
+@@ -371,10 +475,10 @@ def rodar_laco_agente(
+                 and not _eh_erro_de_confirmacao(texto_res)
+             ):
+                 replans += 1
++                #? Correcao tambem e destrinchamento abstrato (sem lista):
++                #? os passos novos passam pela mesma busca+selecao.
+                 prompt_replan = montar_prompt_replanejamento(
+                     entrada_usuario=entrada_usuario,
+-                    gatilhos_ativos=gatilhos_ativos,
+-                    titulos_notas=notas_lista,
+                     historico_passos=historico_passos,
+                     erro_atual={
+                         "rodada": rodada,
+@@ -386,9 +490,9 @@ def rodar_laco_agente(
+                     tentativas_restantes=max_replans - replans + 1,
+                 )
+                 try:
+-                    bruto_plano = gerar_texto(SYSTEM_REPLANEJADOR, prompt_replan)
++                    bruto_replan = gerar_texto(SYSTEM_REPLANEJADOR, prompt_replan)
+                     novos = _filtrar_passos_replan(
+-                        _extrair_json_plano(bruto_plano),
++                        _extrair_json_plano(bruto_replan),
+                         gatilhos_vistos,
+                         tentativas_restantes=max_replans - replans + 1
+                     )
+@@ -420,6 +524,7 @@ def rodar_laco_agente(
+                 "pedido": entrada_usuario,
+                 "abortado_por_erro": abortado_por_erro,
+                 "replans": replans,
++                "selecoes": selecoes,
+                 "resultados": contexto_modelo,
+             },
+             ensure_ascii=False,
+@@ -445,6 +550,7 @@ def rodar_laco_agente(
+                 "total_passos": len(historico_passos),
+                 "abortado_por_erro": abortado_por_erro,
+                 "replans": replans,
++                "selecoes": selecoes,
+                 "passos": historico_passos,
+             },
+             "sucesso": not abortado_por_erro,
+@@ -457,4 +563,5 @@ def rodar_laco_agente(
+         erros_seguidos=erros_seguidos,
+         abortado_por_erro=abortado_por_erro,
+         replans=replans,
+-    )
+\ No newline at end of file
++        selecoes=selecoes,
++    )
+diff --git a/cromos_alfa/agente/mensagens_agente.py b/cromos_alfa/agente/mensagens_agente.py
+index 13b00bc..fd7926e 100644
+--- a/cromos_alfa/agente/mensagens_agente.py
++++ b/cromos_alfa/agente/mensagens_agente.py
+@@ -1,106 +1,147 @@
++import json
++
++
++#? Fluxo em duas etapas (sem despejar ferramentas no prompt inicial):
++#?  1) SYSTEM_PLANEJADOR: o modelo so DESTRINCHA a frase em passos abstratos
++#?     (o que fazer, com qual termo). Nao ve nenhuma ferramenta/gatilho.
++#?  2) Uma funcao (buscar_ferramentas_candidatas em ferramentas.py) busca as
++#?     ferramentas candidatas de cada passo a partir da descricao do passo.
++#?  3) SYSTEM_SELETOR: o modelo recebe SO a lista de candidatas daquele passo
++#?     e escolhe a melhor (ou nenhuma).
++#? O replanejamento segue a mesma logica: destrincha a correcao -> busca ->
++#? selecao. Nenhum prompt inicial carrega a lista completa de acoes do banco.
++
+ SYSTEM_PLANEJADOR = """
+ Você é o planejador do CROMOS_ALFA (assistente pessoal local).
+-Decomponha o pedido do usuário em passos curtos e ordenados.
++Sua única tarefa: DESTINCHAR o pedido do usuário em passos curtos, ordenados
++e independentes, dizendo O QUE fazer em cada passo, sem escolher ferramenta
++nenhuma (você não sabe quais ferramentas existem).
++
+ Responda APENAS com JSON válido no formato:
+-{"passos": [{"ferramenta": "executar_acao", "gatilho": "...", "termo": "..."}, {"ferramenta": "ler_nota", "titulo": "..."}]}
++{"passos": [{"descricao": "pesquisar gatos e cães no YouTube", "termo": "gatos & cães #1"}, {"descricao": "ler a nota de compras", "titulo": "compras"}]}
+ 
+ Regras:
+-    - Use apenas gatilhos listados em GATILHOS_ATIVOS.
+-    - Só preencha "termo" quando a ação for de pesquisa.
+-    - Para perguntas gerais/históricas sem ação de PC (ex.: "história da Espanha"), use "passos": [] e responda no turno final (ou leia nota relevante se existir em NOTAS_DISPONIVEIS).
+-    - Máximo de 3 passos.
+-
+-REGRAS DE SELEÇÃO DE FERRAMENTAS:
+-    1. Utilize exclusivamente gatilhos existentes em GATILHOS_ATIVOS.
+-    2. Copie o nome do gatilho exatamente como apresentado.
+-    3. Nunca invente nomes de ferramentas ou gatilhos.
+-    4. Nunca altere o nome de um gatilho.
+-    5. Se nenhuma ferramenta for compatível, retorne passos vazios.
+-    6. Separe o termo da pesquisa do nome da plataforma.
+-    7. Preserve acentos, caracteres especiais e números.
+-
+-- Para um pedido que solicita uma única pesquisa,
+-  gere exatamente um passo.
+-
+-- Nunca gere uma segunda pesquisa para o mesmo pedido.
++    - "descricao" é a intenção do passo em linguagem natural, curta e direta
++      (ex.: "abrir o YouTube", "pesquisar X no Google", "salvar uma nota com Y").
++    - Preencha "termo" apenas quando o passo for uma pesquisa/busca;
++      preencha "titulo" apenas quando o passo envolver uma nota específica.
++    - NÃO invente nomes de ferramentas, funções ou gatilhos: eles não fazem
++      parte do seu trabalho nesta etapa.
++    - Para perguntas gerais/históricas sem nenhuma ação prática, use
++      "passos": [] e a resposta vem no turno final.
++    - Máximo de 3 passos. Um pedido de uma única pesquisa gera exatamente
++      1 passo; nunca gere uma segunda pesquisa para o mesmo pedido.
++    - Não interprete números, hashtags ou partes do termo pesquisado como
++      novos passos. Não invente ações complementares.
++    - Preserve acentos, caracteres especiais e números no termo.
++"""
+ 
+-- O campo "gatilho" deve ser copiado exatamente
+-  de GATILHOS_ATIVOS.
++SYSTEM_SELETOR = """
++Você é o seletor de ferramentas do CROMOS_ALFA.
++Você recebe UM passo já destrinchado do pedido do usuário e a lista curta de
++ferramentas candidatas encontradas para ele. Escolha a ferramenta que melhor
++executa esse passo.
+ 
+-- Não interprete números, hashtags ou partes do
+-  termo pesquisado como novos gatilhos.
++Responda APENAS com JSON válido no formato:
++{"ferramenta": "<nome>", "gatilho": "<nome ou null>", "args": {"termo": "..."}}
+ 
+-- Não invente ações complementares.
++Regras:
++    - Copie "ferramenta" e "gatilho" EXATAMENTE como aparecem em FERRAMENTAS_CANDIDATAS.
++    - Para ferramentas de ação, "ferramenta" é "executar_acao" e "gatilho" é o
++      nome da ação escolhida. Para ler/salvar/editar nota ou salvar memória,
++      "gatilho" é null e "ferramenta" é o nome da ferramenta.
++    - Preencha "args" com os argumentos do passo (termo da pesquisa, título
++      da nota, conteúdo) preservando acentos, números e caracteres especiais.
++      Separe o termo da pesquisa do nome da plataforma (ex.: termo "gatos",
++      plataforma YouTube vai na escolha da ferramenta, não no termo).
++    - Se nenhuma candidata executar o passo, responda {"ferramenta": null}.
++    - Nunca invente ferramenta ou gatilho que não esteja na lista.
+ """
+ 
+ SYSTEM_REPLANEJADOR = """
+-    Você é o planejador do CROMOS_ALFA em modo de CORREÇÃO.
+-    Um ou mais passos já foram executados e falharam. Você recebe o pedido, os
+-    passos já executados (com ok/texto de cada um) e o erro do passo que falhou.
+-    Responda APENAS com JSON válido no formato:
+-    {"passos": [{"ferramenta": "executar_acao", "gatilho": "...", "termo": "..."}]}
+-
+-    Regras de correção:
+-        - Corrija SOMENTE o que falhou; nunca repita passo que já deu ok=true.
+-        - Use apenas gatilhos de GATILHOS_ATIVOS e ferramentas conhecidas
+-        (executar_acao, ler_nota, salvar_nota, editar_nota, salvar_memoria).
+-        - Se o erro foi "Gatilho não autorizado ou inexistente", escolha o gatilho
+-        válido mais próximo da lista em vez de repetir o nome inventado.
+-        - Se o erro foi falta de confirmação, NÃO insista: devolva {"passos": []}.
+-        - Se não houver correção possível, devolva {"passos": []} (o turno final
+-        explica a falha ao usuário).
+-        - Máximo de 2 passos de correção.
++Você é o planejador do CROMOS_ALFA em modo de CORREÇÃO.
++Um ou mais passos já foram executados e falharam. Você recebe o pedido, os
++passos já executados (com ok/texto de cada um) e o erro do passo que falhou.
++Sua tarefa: destrinchar SOMENTE a correção em passos abstratos (o que fazer),
++sem escolher ferramenta nenhuma — a busca de ferramentas acontece depois.
++
++Responda APENAS com JSON válido no formato:
++{"passos": [{"descricao": "...", "termo": "..."}]}
++
++Regras de correção:
++    - Corrija SOMENTE o que falhou; nunca repita passo que já deu ok=true.
++    - Descreva a intenção corrigida (ex.: "pesquisar gatos no YouTube usando
++      a ação de pesquisa válida mais próxima"), sem citar nomes de ferramentas.
++    - Se o erro foi falta de confirmação do usuário, NÃO insista: devolva
++      {"passos": []}.
++    - Se não houver correção possível, devolva {"passos": []} (o turno final
++      explica a falha ao usuário).
++    - Máximo de 2 passos de correção.
+ """
+ 
+ SYSTEM_EXTRATOR_FATOS = """
+-    Você extrai fatos duráveis da conversa para a memória de longo prazo do CROMOS_ALFA.
+-    Responda APENAS com JSON válido no formato:
+-    {"fatos": [{"chave": "curta_sem_espacos", "fato": "texto curto e objetivo", "importancia": 3}]}
+-
+-    Extraia SOMENTE fatos estáveis sobre o usuário/projeto que valem para turnos futuros:
+-    preferências, nomes, projetos em andamento, decisões, restrições, rotinas.
+-    Nunca extraia: pedidos pontuais, perguntas, comandos executados, resultados de
+-    busca, dados sensíveis (senhas, tokens, documentos) nem o que já está em FATOS_CONHECIDOS.
+-    importancia: 1 (menor) a 5 (maior); use 3 como padrão.
+-    Se não houver fato novo, responda {"fatos": []}.
++Você extrai fatos duráveis da conversa para a memória de longo prazo do CROMOS_ALFA.
++Responda APENAS com JSON válido no formato:
++{"fatos": [{"chave": "curta_sem_espacos", "fato": "texto curto e objetivo", "importancia": 3}]}
++
++Extraia SOMENTE fatos estáveis sobre o usuário/projeto que valem para turnos futuros:
++preferências, nomes, projetos em andamento, decisões, restrições, rotinas.
++Nunca extraia: pedidos pontuais, perguntas, comandos executados, resultados de
++busca, dados sensíveis (senhas, tokens, documentos) nem o que já está em FATOS_CONHECIDOS.
++importancia: 1 (menor) a 5 (maior); use 3 como padrão.
++Se não houver fato novo, responda {"fatos": []}.
+ """
+ 
+-def montar_prompt_planejamento(
++
++def montar_prompt_planejamento(entrada_usuario: str) -> str:
++    #? Etapa 1: só o pedido (contexto) + resumo compacto dos tipos de
++    #? entrada (data/tipos_entrada.json). Nenhuma lista de ferramentas aqui.
++    bloco = ""
++    try:
++        from cromos_alfa.agente.tipos_entrada import (
++            carregar_tipos_padrao,
++            resumir_tipos_para_prompt,
++        )
++        bloco = resumir_tipos_para_prompt(carregar_tipos_padrao())
++    except Exception:
++        bloco = ""
++    if bloco:
++        return f"{bloco}\nPEDIDO: {entrada_usuario}"
++    return f"PEDIDO: {entrada_usuario}"
++
++
++def montar_prompt_selecao(
++    passo: dict,
++    candidatas: list[dict],
+     entrada_usuario: str,
+-    gatilhos_ativos: list[str],
+-    titulos_notas: list[str],
+ ) -> str:
+-    gatilhos_txt = ", ".join(gatilhos_ativos) if gatilhos_ativos else "(nenhum)"
+-    notas_txt = ", ".join(titulos_notas) if titulos_notas else "(nenhuma)"
++    #? Etapa 3: só as candidatas DESTE passo + o passo destrinchado.
++    passo_txt = json.dumps(passo, ensure_ascii=False)
++    candidatas_txt = json.dumps(candidatas, ensure_ascii=False)
+     return (
+-        f"GATILHOS_ATIVOS: {gatilhos_txt}\n"
+-        f"NOTAS_DISPONIVEIS: {notas_txt}\n"
+-        f"PEDIDO: {entrada_usuario}"
++        f"PEDIDO: {entrada_usuario}\n"
++        f"PASSO_ATUAL: {passo_txt}\n"
++        f"FERRAMENTAS_CANDIDATAS: {candidatas_txt}"
+     )
+ 
++
+ def montar_prompt_replanejamento(
+     entrada_usuario: str,
+-    gatilhos_ativos: list[str],
+-    titulos_notas: list[str],
+     historico_passos: list[dict],
+     erro_atual: dict,
+     tentativas_restantes: int,
+ ) -> str:
+-    import json as _json
+-
+-    gatilhos_txt = ", ".join(gatilhos_ativos) if gatilhos_ativos else "(nenhum)"
+-    notas_txt = ", ".join(titulos_notas) if titulos_notas else "(nenhuma)"
+-    historico_txt = _json.dumps(historico_passos, ensure_ascii=False)
+-    erro_txt = _json.dumps(erro_atual, ensure_ascii=False)
++    #? Correção também é destrinchamento abstrato: sem lista de ferramentas.
++    historico_txt = json.dumps(historico_passos, ensure_ascii=False)
++    erro_txt = json.dumps(erro_atual, ensure_ascii=False)
+     return (
+-        f"GATILHOS_ATIVOS: {gatilhos_txt}\n"
+-        f"NOTAS_DISPONIVEIS: {notas_txt}\n"
+         f"PEDIDO: {entrada_usuario}\n"
+         f"PASSOS_EXECUTADOS: {historico_txt}\n"
+         f"ERRO_ATUAL: {erro_txt}\n"
+         f"TENTATIVAS_DE_CORRECAO_RESTANTES: {tentativas_restantes}"
+     )
+ 
++
+ def montar_prompt_extracao_fatos(
+     entrada_usuario: str,
+     resposta_ia: str,
+@@ -111,4 +152,4 @@ def montar_prompt_extracao_fatos(
+         f"FATOS_CONHECIDOS:\n{conhecidos}\n"
+         f"USUARIO: {entrada_usuario}\n"
+         f"ASSISTENTE: {resposta_ia}"
+-    )
+\ No newline at end of file
++    )
+diff --git a/cromos_alfa/agente/tipos_entrada.py b/cromos_alfa/agente/tipos_entrada.py
+new file mode 100644
+index 0000000..088db31
+--- /dev/null
++++ b/cromos_alfa/agente/tipos_entrada.py
+@@ -0,0 +1,120 @@
++from __future__ import annotations
++
++import json
++import unicodedata
++from dataclasses import dataclass
++from pathlib import Path
++from typing import Any
++
++
++@dataclass(frozen=True)
++class TipoEntrada:
++    chave: str
++    descricao: str
++    politica_notas: str
++    nota_alvo: str | None
++    estilo_registro: str
++    palavras_chave: tuple[str, ...]
++    exemplos_positivos: tuple[str, ...]
++    exemplos_negativos: tuple[str, ...]
++    ferramentas_sugeridas: tuple[str, ...]
++    ativo: bool = True
++
++
++def _norm(texto: str) -> str:
++    decomposed = unicodedata.normalize("NFKD", (texto or "").lower())
++    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
++
++
++def _str_tuple(valor: Any) -> tuple[str, ...]:
++    if not isinstance(valor, (list, tuple)):
++        return ()
++    return tuple(str(v) for v in valor if str(v).strip())
++
++
++def caminho_padrao_tipos() -> Path:
++    #? data/tipos_entrada.json na raiz do projeto (dois niveis acima de
++    #? cromos_alfa/agente/). Reutilizavel: nome do usuario NAO vai aqui.
++    return Path(__file__).resolve().parent.parent.parent / "data" / "tipos_entrada.json"
++
++
++def carregar_tipos_entrada(caminho: Path) -> list[TipoEntrada]:
++    #? Fallback seguro: arquivo ausente/quebrado -> [] (fluxo segue sem tipos).
++    try:
++        if not caminho.is_file():
++            return []
++        dados = json.loads(caminho.read_text(encoding="utf-8"))
++    except Exception:
++        return []
++    tipos_raw = dados.get("tipos") if isinstance(dados, dict) else {}
++    if not isinstance(tipos_raw, dict):
++        return []
++
++    ordem = dados.get("prioridade_ordem") if isinstance(dados, dict) else []
++    if not isinstance(ordem, list):
++        ordem = []
++    chaves_ordenadas = [c for c in ordem if c in tipos_raw] + [
++        c for c in tipos_raw if c not in ordem
++    ]
++
++    resultado: list[TipoEntrada] = []
++    for chave in chaves_ordenadas:
++        item = tipos_raw.get(chave)
++        if not isinstance(item, dict) or not item.get("ativo", True):
++            continue
++        nota_alvo = item.get("nota_alvo")
++        resultado.append(
++            TipoEntrada(
++                chave=str(chave),
++                descricao=str(item.get("descricao") or ""),
++                politica_notas=str(item.get("politica_notas") or "nao_salvar"),
++                nota_alvo=str(nota_alvo) if nota_alvo else None,
++                estilo_registro=str(item.get("estilo_registro") or ""),
++                palavras_chave=_str_tuple(item.get("palavras_chave")),
++                exemplos_positivos=_str_tuple(item.get("exemplos_positivos")),
++                exemplos_negativos=_str_tuple(item.get("exemplos_negativos")),
++                ferramentas_sugeridas=_str_tuple(item.get("ferramentas_sugeridas")),
++                ativo=True,
++            )
++        )
++    return resultado
++
++
++def carregar_tipos_padrao() -> list[TipoEntrada]:
++    return carregar_tipos_entrada(caminho_padrao_tipos())
++
++
++def classificar_entrada_heuristica(texto: str, tipos: list[TipoEntrada]) -> TipoEntrada | None:
++    alvo = _norm(texto)
++    if not alvo.strip():
++        return None
++
++    melhor: TipoEntrada | None = None
++    melhor_score = 0
++    for tipo in tipos:
++        score = 0
++        for kw in tipo.palavras_chave:
++            k = _norm(kw)
++            if k and k in alvo:
++                score += 2 if " " in k else 1
++        for neg in tipo.exemplos_negativos:
++            n = _norm(neg)
++            if n and n in alvo:
++                score -= 3
++        if score > melhor_score:
++            melhor_score = score
++            melhor = tipo
++    return melhor
++
++
++def resumir_tipos_para_prompt(tipos: list[TipoEntrada]) -> str:
++    #? Resumo compacto p/ o planejador: so chave + politica + alvo + 1 exemplo.
++    #? NUNCA o JSON inteiro (modelo local pequeno perde foco com JSON longo).
++    if not tipos:
++        return ""
++    linhas = []
++    for tipo in tipos:
++        exemplo = tipo.exemplos_positivos[0] if tipo.exemplos_positivos else ""
++        alvo = tipo.nota_alvo or "-"
++        linhas.append(f"- {tipo.chave} | notas:{tipo.politica_notas} | alvo:{alvo} | ex: {exemplo}")
++    return "TIPOS_DE_ENTRADA:\n" + "\n".join(linhas)
+diff --git a/cromos_alfa/nlp/llm.py b/cromos_alfa/nlp/llm.py
+index cb54b96..84d6cf4 100644
+--- a/cromos_alfa/nlp/llm.py
++++ b/cromos_alfa/nlp/llm.py
+@@ -9,7 +9,9 @@ from cromos_alfa.nlp.config import (
+     OLLAMA_TIMEOUT,
+ )
+ 
+-_MARCADORES_PLANEJADOR = ("GATILHOS_ATIVOS", "NOTAS_DISPONIVEIS", "passos")
++#? Chamadas estruturadas (planejador/seletor/extrator) pedem JSON. Os
++#? marcadores sao os campos do pedido, nao listas de ferramentas.
++_MARCADORES_PLANEJADOR = ("PEDIDO:", "PASSO_ATUAL:", "FERRAMENTAS_CANDIDATAS:", "FATOS_CONHECIDOS:", '"passos"', '"ferramenta"')
+ _CLIENTES_CACHE: dict[tuple[str, float], ollama.Client] = {}
+ 
+ def _resolver_host(host: Optional[str] = None) -> str:
+@@ -66,7 +68,7 @@ def consultar_llm(
+ 
+ def _eh_chamada_planejador(system: str, user: str) -> bool:
+     sys_low = (system or "").lower()
+-    if "planejador" in sys_low and "json" in sys_low:
++    if ("planejador" in sys_low or "seletor" in sys_low) and "json" in sys_low:
+         return True
+     return any(marcador in user for marcador in _MARCADORES_PLANEJADOR)
+ 
+@@ -101,4 +103,4 @@ def criar_gerador_texto(
+         cliente = _obter_cliente(host=host)
+         response = cliente.chat(**kwargs)
+         return _extrair_conteudo(response)
+-    return gerar_texto
+\ No newline at end of file
++    return gerar_texto
+diff --git a/cromos_alfa/nlp/prompt.py b/cromos_alfa/nlp/prompt.py
+index 575cf27..1da298e 100644
+--- a/cromos_alfa/nlp/prompt.py
++++ b/cromos_alfa/nlp/prompt.py
+@@ -35,16 +35,15 @@ def system_prompt(
+     memorias: list[str] | None = None,
+     acoes: Iterable[Any] | Mapping[str, Any] | None = None,
+ ) -> str:
+-    acoes_bloco = _formatar_acoes_validas(acoes)
++    #? O prompt inicial NAO carrega mais a lista de acoes/ferramentas: o
++    #? modelo destrincha o pedido em passos abstratos e as candidatas sao
++    #? buscadas por passo (ver agente/laco.py + agente/mensagens_agente.py).
++    #? `acoes` e mantido por compatibilidade de assinatura, sem uso aqui.
++    _ = acoes
++    _ = _formatar_acoes_validas
+     base = (
+         "Você é CROMOS_ALFA, um assistente técnico direto, objetivo e útil. "
+-        "Responda em português de forma clara e prática.\n\n"
+-        "Quando o usuário pedir explicitamente para executar uma ação do sistema e ela "
+-        "estiver na lista de ações válidas abaixo, inclua exatamente a tag `[ACAO: NOME]` "
+-        "na resposta (usando apenas um NOME da lista abaixo, em maiúsculas).\n"
+-        "Se não houver ação correspondente na lista ou o usuário não pediu execução de comando, "
+-        "não use `[ACAO: ...]`.\n\n"
+-        f"Ações válidas:\n{acoes_bloco}"
++        "Responda em português de forma clara e prática."
+     )
+     if not memorias:
+         return base
+@@ -53,4 +52,4 @@ def system_prompt(
+     if not fatos:
+         return base
+ 
+-    return f"{base}\n\nContexto e memórias relevantes do usuário/projeto:\n{fatos}"
+\ No newline at end of file
++    return f"{base}\n\nContexto e memórias relevantes do usuário/projeto:\n{fatos}"
+diff --git a/data/tipos_entrada.json b/data/tipos_entrada.json
+new file mode 100644
+index 0000000..7ae5f3d
+--- /dev/null
++++ b/data/tipos_entrada.json
+@@ -0,0 +1,91 @@
++{
++  "versao": 1,
++  "prioridade_ordem": [
++    "correcao_estado",
++    "consulta_memoria",
++    "lembrete_tarefa",
++    "fato_estado",
++    "preferencia_gosto",
++    "acao_externa",
++    "conteudo_tecnico"
++  ],
++  "tipos": {
++    "fato_estado": {
++      "descricao": "Declaração de estado atual ou fato duradouro sobre o usuário.",
++      "politica_notas": "criar_ou_editar_3a_pessoa",
++      "nota_alvo": "estudo/{topico}.md",
++      "estilo_registro": "{usuario} está em {contexto}.",
++      "palavras_chave": ["estou estudando", "trabalho com", "projeto", "cursando", "em andamento"],
++      "exemplos_positivos": ["estou estudando c++", "estou montando o saas em laravel"],
++      "exemplos_negativos": ["vale a pena estudar c++?", "trecho de código c++"],
++      "ferramentas_sugeridas": ["editar_nota", "salvar_nota"],
++      "ativo": true
++    },
++    "lembrete_tarefa": {
++      "descricao": "Pedido explícito para lembrar ou agendar algo no futuro.",
++      "politica_notas": "anexar",
++      "nota_alvo": "Lembretes.md",
++      "estilo_registro": "Lembrar {usuario} de {acao} ({prazo}).",
++      "palavras_chave": ["me lembre", "lembrar", "amanhã", "hoje", "não esquecer", "todo dia"],
++      "exemplos_positivos": ["quero que me lembre de lavar o sapato amanhã"],
++      "exemplos_negativos": ["qual a rotina ideal?"],
++      "ferramentas_sugeridas": ["editar_nota", "salvar_nota"],
++      "ativo": true
++    },
++    "preferencia_gosto": {
++      "descricao": "Gostos, aversões ou padrões estáveis do usuário.",
++      "politica_notas": "editar_secao",
++      "nota_alvo": "Gostos.md",
++      "estilo_registro": "{usuario} {preferencia}.",
++      "palavras_chave": ["gosto", "não curto", "prefiro", "odeio", "evito"],
++      "exemplos_positivos": ["não curto café doce", "prefiro tema escuro"],
++      "exemplos_negativos": ["qual café é mais forte?"],
++      "ferramentas_sugeridas": ["editar_nota", "ler_nota"],
++      "ativo": true
++    },
++    "correcao_estado": {
++      "descricao": "Mudança, cancelamento ou conclusão de algo já registrado.",
++      "politica_notas": "atualizar_ou_remover",
++      "nota_alvo": "auto",
++      "estilo_registro": "Atualizado: {acao} ({status}).",
++      "palavras_chave": ["parei de", "mudei para", "já lavei", "cancelei", "terminei"],
++      "exemplos_positivos": ["parei de estudar c++", "já lavei o sapato"],
++      "exemplos_negativos": ["como cancelar uma promessa?"],
++      "ferramentas_sugeridas": ["ler_nota", "editar_nota"],
++      "ativo": true
++    },
++    "consulta_memoria": {
++      "descricao": "Pergunta sobre o que foi salvo, combinado ou estudado.",
++      "politica_notas": "somente_leitura",
++      "nota_alvo": "auto",
++      "estilo_registro": "",
++      "palavras_chave": ["o que eu tô", "o que eu estou", "lembra o que", "tenho algo pra", "minhas notas"],
++      "exemplos_positivos": ["o que eu tô estudando?", "tenho algo pra amanhã?"],
++      "exemplos_negativos": ["anota que eu tô estudando"],
++      "ferramentas_sugeridas": ["ler_nota"],
++      "ativo": true
++    },
++    "conteudo_tecnico": {
++      "descricao": "Trechos de código, dúvidas técnicas, exemplos ou explicações avulsas.",
++      "politica_notas": "nao_salvar",
++      "nota_alvo": null,
++      "estilo_registro": "",
++      "palavras_chave": ["código", "trecho", "bug", "erro", "explica", "como funciona"],
++      "exemplos_positivos": ["trecho de c++ código de c++"],
++      "exemplos_negativos": ["salva esse snippet nas notas de estudo"],
++      "ferramentas_sugeridas": ["ler_nota"],
++      "ativo": true
++    },
++    "acao_externa": {
++      "descricao": "Comandos de mídia, busca ou automação fora das notas.",
++      "politica_notas": "nao_salvar",
++      "nota_alvo": null,
++      "estilo_registro": "",
++      "palavras_chave": ["abre o", "pesquisa", "toca", "executa"],
++      "exemplos_positivos": ["abre o youtube"],
++      "exemplos_negativos": ["anota pra abrir o youtube"],
++      "ferramentas_sugeridas": ["executar_acao"],
++      "ativo": true
++    }
++  }
++}
+diff --git a/testes/test_laco_replan_notas_memoria.py b/testes/test_laco_replan_notas_memoria.py
+index 3e11916..44031f4 100644
+--- a/testes/test_laco_replan_notas_memoria.py
++++ b/testes/test_laco_replan_notas_memoria.py
+@@ -41,6 +41,11 @@ from cromos_alfa.agente.notas import (  # noqa: E402
+     titulos_notas,
+ )
+ from cromos_alfa.agente.registro_padrao import montar_registro  # noqa: E402
++from cromos_alfa.agente.mensagens_agente import (  # noqa: E402
++    SYSTEM_PLANEJADOR,
++    montar_prompt_planejamento,
++)
++from cromos_alfa.nlp.prompt import system_prompt  # noqa: E402
+ 
+ 
+ # --------------------------------------------------------------------------
+@@ -394,6 +399,193 @@ def test_extrair_fatos_sem_fato_novo_retorna_vazio() -> None:
+     assert resultado == []
+ 
+ 
++# --------------------------------------------------------------------------
++# 5) Fluxo em duas etapas: prompt inicial SEM lista de ferramentas;
++#    destrinchar -> buscar candidatas -> modelo escolhe a melhor
++# --------------------------------------------------------------------------
++
++def test_prompt_inicial_nao_informa_ferramentas() -> None:
++    prompt = montar_prompt_planejamento("pesquisa gatos no youtube")
++    assert "GATILHOS_ATIVOS" not in prompt
++    assert "PESQUISAR_NO_YOUTUBE" not in prompt
++    assert "executar_acao" not in prompt
++    assert "GATILHOS_ATIVOS" not in SYSTEM_PLANEJADOR
++
++    # chat normal tambem nao lista acoes validas no system inicial
++    sp = system_prompt(
++        memorias=[],
++        acoes={"PESQUISAR_NO_YOUTUBE": object(), "ABRIR_YOUTUBE": object()},
++    )
++    assert "Ações válidas" not in sp
++    assert "PESQUISAR_NO_YOUTUBE" not in sp
++    assert "[ACAO" not in sp
++
++
++def test_fluxo_duas_etapas_planeja_busca_seleciona_executa() -> None:
++    reg = RegistroFerramentas()
++    reg.registrar(
++        FerramentaSpec(
++            nome="executar_acao",
++            descricao="Executa acao local",
++            parametros={},
++            handler=lambda a, e="": {
++                "ok": True,
++                "texto": f"URL aberta termo={a.get('termo')}",
++            },
++        )
++    )
++    for g in ("PESQUISAR_NO_YOUTUBE", "PESQUISAR_NO_GOOGLE", "ABRIR_YOUTUBE"):
++        reg.registrar_gatilho(
++            GatilhoRegra(
++                gatilho=g,
++                ferramenta="executar_acao",
++                argumentos_padrao={"gatilho": g},
++            )
++        )
++
++    ordem: list[str] = []
++
++    def gerar(system: str, prompt: str) -> str:
++        if "seletor" in system.lower():
++            ordem.append("SELETOR")
++            assert "FERRAMENTAS_CANDIDATAS" in prompt
++            assert "PASSO_ATUAL" in prompt
++            assert "PESQUISAR_NO_YOUTUBE" in prompt  # so nesta etapa
++            return (
++                '{"ferramenta": "executar_acao", '
++                '"gatilho": "PESQUISAR_NO_YOUTUBE", "args": {"termo": "gatos"}}'
++            )
++        if _eh_planejador(system):
++            ordem.append("PLANEJADOR")
++            # etapa 1: modelo nao ve nenhuma ferramenta/gatilho
++            assert "GATILHOS_ATIVOS" not in prompt
++            assert "PESQUISAR_NO_YOUTUBE" not in prompt
++            assert "executar_acao" not in prompt
++            return (
++                '{"passos": [{"descricao": "pesquisar gatos no youtube", '
++                '"termo": "gatos"}]}'
++            )
++        if _eh_replan(system):
++            ordem.append("REPLAN")
++            return '{"passos": []}'
++        ordem.append("FINAL")
++        return "Pesquisa aberta."
++
++    out = rodar_laco_agente("pesquisa gatos no youtube", reg, gerar)
++    #? Com sucesso total, a resposta deterministica do remoto dispensa o
++    #? turno FINAL do modelo; sem ela, a ordem termina em FINAL.
++    assert ordem in (
++        ["PLANEJADOR", "SELETOR"],
++        ["PLANEJADOR", "SELETOR", "FINAL"],
++    )
++    assert out.selecoes == 1
++    assert not out.abortado_por_erro
++    assert out.passos_executados[0]["resultado"]["ok"] is True
++    assert out.passos_executados[0]["args"]["gatilho"] == "PESQUISAR_NO_YOUTUBE"
++    assert out.passos_executados[0]["args"]["termo"] == "gatos"
++
++
++def test_seletor_fora_da_lista_e_barrado() -> None:
++    reg = _registro_simples()
++
++    def gerar(system: str, prompt: str) -> str:
++        if "seletor" in system.lower():
++            return (
++                '{"ferramenta": "executar_acao", '
++                '"gatilho": "FORMATAR_DISCO", "args": {}}'
++            )
++        if _eh_planejador(system):
++            return (
++                '{"passos": [{"descricao": "pesquisar gatos no youtube", '
++                '"termo": "gatos"}]}'
++            )
++        if _eh_replan(system):
++            return '{"passos": []}'
++        return "FINAL"
++
++    out = rodar_laco_agente("pesquisa gatos no youtube", reg, gerar)
++    # escolha inventada nao executa nada e nao conta erro/abortamento
++    assert out.passos_executados == []
++    assert out.selecoes == 0
++    assert not out.abortado_por_erro
++
++
++def test_seletor_sem_ferramenta_responde_sem_acao() -> None:
++    reg = _registro_simples()
++
++    def gerar(system: str, prompt: str) -> str:
++        if "seletor" in system.lower():
++            return '{"ferramenta": null}'
++        if _eh_planejador(system):
++            return '{"passos": [{"descricao": "historia da espanha"}]}'
++        if _eh_replan(system):
++            return '{"passos": []}'
++        return "RESPOSTA DIRETA"
++
++    out = rodar_laco_agente("qual a historia da espanha?", reg, gerar)
++    assert out.passos_executados == []
++    assert out.erros_seguidos == 0
++    assert out.resposta == "RESPOSTA DIRETA"
++
++
++def test_buscar_candidatas_por_descricao_do_passo() -> None:
++    reg = _registro_simples()
++    candidatas = reg.buscar_candidatas("pesquisar gatos no youtube")
++    gatilhos = [c["gatilho"] for c in candidatas]
++    assert "PESQUISAR_NO_YOUTUBE" in gatilhos
++    assert all(c["ferramenta"] for c in candidatas)
++
++
++def test_tipos_entrada_classifica_e_resume_compacto() -> None:
++    from cromos_alfa.agente.tipos_entrada import (
++        carregar_tipos_padrao,
++        classificar_entrada_heuristica,
++        resumir_tipos_para_prompt,
++    )
++    tipos = carregar_tipos_padrao()
++    assert len(tipos) == 7
++    assert tipos[0].chave == "correcao_estado"  # prioridade_ordem respeitada
++    assert classificar_entrada_heuristica("estou estudando c++", tipos).chave == "fato_estado"
++    assert classificar_entrada_heuristica("o que eu tô estudando?", tipos).chave == "consulta_memoria"
++    assert classificar_entrada_heuristica("parei de estudar c++", tipos).chave == "correcao_estado"
++    resumo = resumir_tipos_para_prompt(tipos)
++    assert "TIPOS_DE_ENTRADA:" in resumo
++    assert "politica_notas" not in resumo  # resumo compacto, nao o JSON inteiro
++    assert "PEDIDO:" in montar_prompt_planejamento("oi")
++
++
++def test_tipos_entrada_prioriza_e_bloqueia_salvar() -> None:
++    reg = _registro_simples()
++    reg.registrar(
++        FerramentaSpec(
++            nome="salvar_nota",
++            descricao="Salva uma nota em Markdown",
++            parametros={},
++            handler=lambda a, e="": {"ok": True, "texto": "salva"},
++        )
++    )
++    # tipo acao_externa (politica nao_salvar): salvar_nota fora das candidatas
++    cands = reg.buscar_candidatas("abre o youtube")
++    assert all(c["ferramenta"] != "salvar_nota" for c in cands)
++    # pedido explicito de salvar mantem a ferramenta na lista
++    cands2 = reg.buscar_candidatas("salva uma nota sobre o youtube")
++    assert any(c["ferramenta"] == "salvar_nota" for c in cands2)
++    # tipo fato_estado sugere editar_nota/salvar_nota com bonus de prioridade
++    cands3 = reg.buscar_candidatas("estou estudando c++")
++    assert cands3 and cands3[0]["ferramenta"] == "salvar_nota"
++
++
++def test_tipos_entrada_json_quebrado_nao_quebra_fluxo(tmp_path=None) -> None:
++    from cromos_alfa.agente.tipos_entrada import carregar_tipos_entrada
++    import tempfile as _tf
++    from pathlib import Path as _P
++    with _tf.TemporaryDirectory() as d:
++        ruim = _P(d) / "tipos.json"
++        ruim.write_text("{json quebrado", encoding="utf-8")
++        assert carregar_tipos_entrada(ruim) == []
++        assert carregar_tipos_entrada(_P(d) / "inexistente.json") == []
++
++
+ # --------------------------------------------------------------------------
+ # Runner manual (sem pytest): python testes/test_laco_replan_notas_memoria.py
+ # --------------------------------------------------------------------------

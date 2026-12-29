@@ -13,6 +13,8 @@ from cromos_alfa.agente.ferramentas import (
 from cromos_alfa.agente.mensagens_agente import (
     SYSTEM_REPLANEJADOR,
     SYSTEM_PLANEJADOR,
+    SYSTEM_SELETOR,
+    montar_prompt_selecao,
     montar_prompt_replanejamento,
     montar_prompt_planejamento,
 )
@@ -28,6 +30,7 @@ class ResultadoLaco:
     erros_seguidos: int = 0
     abortado_por_erro: bool = False
     replans: int = 0
+    selecoes: int = 0
 
 
 def _extrair_json_plano(texto: str) -> list[dict[str, Any]]:
@@ -55,6 +58,90 @@ def _extrair_json_plano(texto: str) -> list[dict[str, Any]]:
         return []
 
     return [p for p in passos if isinstance(p, dict)]
+
+def _extrair_json_objeto(texto: str) -> dict[str, Any]:
+    bruto = (texto or "").strip()
+    if not bruto:
+        return {}
+    bruto = re.sub(r"^```(?:json)?\s*|\s*```$", "", bruto, flags=re.IGNORECASE | re.DOTALL).strip()
+    match = re.search(r"\{.*\}", bruto, flags=re.DOTALL)
+    if not match:
+        return {}
+    try:
+        dados = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return {}
+    return dados if isinstance(dados, dict) else {}
+
+def _descricao_do_passo(passo: dict[str, Any]) -> str:
+    #? Etapa 1 gera descricao abstrata; falls back para os campos legados
+    #? (gatilho/ferramenta) para nao quebrar planos no formato antigo.
+    for chave in ("descricao", "intencao", "acao", "gatilho", "ferramenta"):
+        valor = str(passo.get(chave) or "").strip()
+        if valor:
+            return valor
+    return ""
+
+def _selecionar_ferramenta(
+    registro: RegistroFerramentas,
+    passo_abstrato: dict[str, Any],
+    entrada_usuario: str,
+    gerar_texto: GerarTextoCallback,
+) -> tuple[Optional[dict[str, Any]], list[dict[str, Any]]]:
+    #? Etapas 2+3: busca candidatas pela descricao do passo e deixa o modelo
+    #? escolher a melhor SOMENTE entre elas. Retorna (passo_concreto, candidatas).
+    descricao = _descricao_do_passo(passo_abstrato)
+    candidatas = registro.buscar_candidatas(descricao)
+    if not candidatas:
+        return None, candidatas
+
+    prompt = montar_prompt_selecao(passo_abstrato, candidatas, entrada_usuario)
+    try:
+        bruto = gerar_texto(SYSTEM_SELETOR, prompt)
+    except Exception:
+        return None, candidatas
+    escolha = _extrair_json_objeto(bruto)
+
+    ferramenta = str(escolha.get("ferramenta") or "").strip()
+    if not ferramenta or ferramenta.lower() == "null":
+        return None, candidatas
+
+    #? Validacao dura: a escolha precisa estar na lista de candidatas.
+    gatilho_escolhido = escolha.get("gatilho")
+    gatilho_norm = (
+        _normalizar_gatilho(str(gatilho_escolhido))
+        if gatilho_escolhido else ""
+    )
+    valida = False
+    for cand in candidatas:
+        if ferramenta != str(cand.get("ferramenta") or ""):
+            continue
+        cand_gatilho = str(cand.get("gatilho") or "")
+        if not cand_gatilho and not gatilho_norm:
+            valida = True
+            break
+        if cand_gatilho and gatilho_norm == _normalizar_gatilho(cand_gatilho):
+            valida = True
+            break
+    if not valida:
+        return None, candidatas
+
+    args_escolha = escolha.get("args") if isinstance(escolha.get("args"), dict) else {}
+    concreto: dict[str, Any] = {"ferramenta": ferramenta}
+    if gatilho_escolhido:
+        concreto["gatilho"] = str(gatilho_escolhido)
+    #? Args do passo abstrato (termo/titulo) tem prioridade; a selecao completa.
+    for chave in ("termo", "query", "busca", "titulo", "conteudo"):
+        if passo_abstrato.get(chave):
+            concreto[chave] = passo_abstrato[chave]
+    for k, v in args_escolha.items():
+        concreto.setdefault(k, v)
+    return concreto, candidatas
+
+def _passo_ja_concreto(passo: dict[str, Any]) -> bool:
+    #? Compatibilidade: plano antigo ja traz ferramenta+gatilho explicitos
+    #? e a ferramenta existe no registro -> executa direto, sem selecao.
+    return bool(str(passo.get("ferramenta") or "").strip())
 
 def _emitir_evento(
     registrar_evento: Optional[RegistrarEventoCallback],
@@ -261,14 +348,15 @@ def rodar_laco_agente(
     max_rodadas: int = 3,
     max_erros_seguidos: int = 3,
     max_replans: int = 2,
+    limite_candidatas: int = 8,
 ) -> ResultadoLaco:
-    gatilhos_ativos = registro.gatilhos_ativos()
-    notas_lista = list(titulos_notas or [])
+    _ = titulos_notas  #? titulos nao entram mais no prompt inicial; a busca
+    #? de candidatas por descricao cobre notas quando o passo menciona nota.
+    _ = limite_candidatas
 
+    #? Etapa 1: destrinchar a frase em passos abstratos (sem ferramentas).
     prompt_plano = montar_prompt_planejamento(
         entrada_usuario=entrada_usuario,
-        gatilhos_ativos=gatilhos_ativos,
-        titulos_notas=notas_lista,
     )
     bruto_plano = gerar_texto(SYSTEM_PLANEJADOR, prompt_plano)
     plano = _extrair_json_plano(bruto_plano)[:max_rodadas]
@@ -280,12 +368,28 @@ def rodar_laco_agente(
     gatilhos_vistos: set[tuple[str, str]] = set()
     pesquisa_ja_executada = False
     replans = 0
+    selecoes = 0
     fila: list[dict[str, Any]] = list(plano)
     rodada = 0
 
     while fila:
-        passo = fila.pop(0)
+        passo_abstrato = fila.pop(0)
         rodada += 1
+
+        #? Etapas 2+3: buscar candidatas e o modelo escolhe a melhor.
+        #? (Plano legado ja concreto e aceito direto por compatibilidade.)
+        passo = passo_abstrato
+        if not _passo_ja_concreto(passo_abstrato):
+            concreto, candidatas = _selecionar_ferramenta(
+                registro, passo_abstrato, entrada_usuario, gerar_texto
+            )
+            if concreto is None:
+                #? Nenhuma ferramenta para este passo: nao executa nada,
+                #? nao conta erro (o turno final responde sem acao).
+                continue
+            selecoes += 1
+            passo = concreto
+
         gatilho_candidato = _normalizar_gatilho(
             str(passo.get("gatilho") or passo.get("ferramenta") or "")
         )
@@ -371,10 +475,10 @@ def rodar_laco_agente(
                 and not _eh_erro_de_confirmacao(texto_res)
             ):
                 replans += 1
+                #? Correcao tambem e destrinchamento abstrato (sem lista):
+                #? os passos novos passam pela mesma busca+selecao.
                 prompt_replan = montar_prompt_replanejamento(
                     entrada_usuario=entrada_usuario,
-                    gatilhos_ativos=gatilhos_ativos,
-                    titulos_notas=notas_lista,
                     historico_passos=historico_passos,
                     erro_atual={
                         "rodada": rodada,
@@ -386,9 +490,9 @@ def rodar_laco_agente(
                     tentativas_restantes=max_replans - replans + 1,
                 )
                 try:
-                    bruto_plano = gerar_texto(SYSTEM_REPLANEJADOR, prompt_replan)
+                    bruto_replan = gerar_texto(SYSTEM_REPLANEJADOR, prompt_replan)
                     novos = _filtrar_passos_replan(
-                        _extrair_json_plano(bruto_plano),
+                        _extrair_json_plano(bruto_replan),
                         gatilhos_vistos,
                         tentativas_restantes=max_replans - replans + 1
                     )
@@ -420,6 +524,7 @@ def rodar_laco_agente(
                 "pedido": entrada_usuario,
                 "abortado_por_erro": abortado_por_erro,
                 "replans": replans,
+                "selecoes": selecoes,
                 "resultados": contexto_modelo,
             },
             ensure_ascii=False,
@@ -445,6 +550,7 @@ def rodar_laco_agente(
                 "total_passos": len(historico_passos),
                 "abortado_por_erro": abortado_por_erro,
                 "replans": replans,
+                "selecoes": selecoes,
                 "passos": historico_passos,
             },
             "sucesso": not abortado_por_erro,
@@ -457,4 +563,5 @@ def rodar_laco_agente(
         erros_seguidos=erros_seguidos,
         abortado_por_erro=abortado_por_erro,
         replans=replans,
+        selecoes=selecoes,
     )

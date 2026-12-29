@@ -35,16 +35,14 @@ def system_prompt(
     memorias: list[str] | None = None,
     acoes: Iterable[Any] | Mapping[str, Any] | None = None,
 ) -> str:
-    acoes_bloco = _formatar_acoes_validas(acoes)
+    #? O prompt inicial NAO carrega mais a lista de acoes/ferramentas: o
+    #? modelo destrincha o pedido em passos abstratos e as candidatas sao
+    #? buscadas por passo (ver agente/laco.py + agente/mensagens_agente.py).
+    #? `acoes` e mantido por compatibilidade de assinatura, sem uso aqui.
+    _ = acoes
+    _ = _formatar_acoes_validas
     base = (
-        "Você é CROMOS_ALFA, um assistente técnico direto, objetivo e útil. "
-        "Responda em português de forma clara e prática.\n\n"
-        "Quando o usuário pedir explicitamente para executar uma ação do sistema e ela "
-        "estiver na lista de ações válidas abaixo, inclua exatamente a tag `[ACAO: NOME]` "
-        "na resposta (usando apenas um NOME da lista abaixo, em maiúsculas).\n"
-        "Se não houver ação correspondente na lista ou o usuário não pediu execução de comando, "
-        "não use `[ACAO: ...]`.\n\n"
-        f"Ações válidas:\n{acoes_bloco}"
+        "Responda em português."
     )
     if not memorias:
         return base

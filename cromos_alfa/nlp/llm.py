@@ -9,7 +9,9 @@ from cromos_alfa.nlp.config import (
     OLLAMA_TIMEOUT,
 )
 
-_MARCADORES_PLANEJADOR = ("GATILHOS_ATIVOS", "NOTAS_DISPONIVEIS", "passos")
+#? Chamadas estruturadas (planejador/seletor/extrator) pedem JSON. Os
+#? marcadores sao os campos do pedido, nao listas de ferramentas.
+_MARCADORES_PLANEJADOR = ("PEDIDO:", "PASSO_ATUAL:", "FERRAMENTAS_CANDIDATAS:", "FATOS_CONHECIDOS:", '"passos"', '"ferramenta"')
 _CLIENTES_CACHE: dict[tuple[str, float], ollama.Client] = {}
 
 def _resolver_host(host: Optional[str] = None) -> str:
@@ -66,8 +68,8 @@ def consultar_llm(
 
 def _eh_chamada_planejador(system: str, user: str) -> bool:
     sys_low = (system or "").lower()
-    if "planejador" in sys_low and "json" in sys_low:
-        return True
+    if ("planejador" in sys_low or "seletor" in sys_low) and "json" in sys_low:
+         return True
     return any(marcador in user for marcador in _MARCADORES_PLANEJADOR)
 
 def criar_gerador_texto(

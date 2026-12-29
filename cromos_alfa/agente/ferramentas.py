@@ -1,4 +1,5 @@
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, TypedDict
 
@@ -105,7 +106,6 @@ def to_ollama_tool(spec: FerramentaSpec) -> dict[str, Any]:
             "parameters": spec.parametros,
         },
     }
-
 
 def _validar_parametros_schema(
     parametros: Any,
@@ -219,6 +219,69 @@ class RegistroFerramentas:
 
     def gatilhos_ativos(self) -> list[str]:
         return sorted(k for k, v in self._gatilhos.items() if v.ativo)
+
+    def buscar_candidatas(self, descricao_passo: str, limite: int = 8) -> list[dict[str, Any]]:
+        #? Etapa 2 do fluxo: a partir da descricao ABSTRATA do passo (sem o
+        #? modelo conhecer ferramentas), devolve as candidatas provaveis:
+        #? ferramentas Python (ler_nota, salvar_nota...) e gatilhos do banco
+        #? via executar_acao. O modelo escolhe a melhor so entre estas.
+        #? Sinal de tipos de entrada (data/tipos_entrada.json): ferramentas
+        #? sugeridas do tipo classificado ganham bonus; em tipos
+        #? "nao_salvar" (conteudo_tecnico/acao_externa), salvar_nota sai da
+        #? lista salvo pedido explicito de salvar no proprio passo.
+        consulta = (descricao_passo or "").lower()
+        tokens = [t for t in re.findall(r"[a-zà-ú0-9]+", consulta) if len(t) >= 3]
+
+        def _score(texto: str) -> int:
+            alvo = (texto or "").lower()
+            return sum(1 for tok in tokens if tok in alvo)
+
+        sugeridas: set[str] = set()
+        bloquear_salvar = False
+        try:
+            from cromos_alfa.agente.tipos_entrada import (
+                carregar_tipos_padrao,
+                classificar_entrada_heuristica,
+            )
+            tipo = classificar_entrada_heuristica(descricao_passo, carregar_tipos_padrao())
+            if tipo is not None:
+                sugeridas = set(tipo.ferramentas_sugeridas)
+                bloquear_salvar = tipo.politica_notas == "nao_salvar" and not any(
+                    p in consulta for p in ("salva", "salvar", "anota", "anotar", "registra")
+                )
+        except Exception:
+            sugeridas = set()
+            bloquear_salvar = False
+
+        candidatas: list[tuple[int, dict[str, Any]]] = []
+        for rt in self._runtimes.values():
+            if not rt.ativo or rt.nome == "executar_acao":
+                continue
+            if bloquear_salvar and rt.nome == "salvar_nota":
+                continue
+            pontos = _score(f"{rt.nome} {rt.descricao}")
+            if rt.nome in sugeridas:
+                pontos += 10
+            candidatas.append((pontos, {
+                "ferramenta": rt.nome,
+                "gatilho": None,
+                "descricao": rt.descricao,
+            }))
+
+        for chave, regra in self._gatilhos.items():
+            if not regra.ativo:
+                continue
+            pontos = _score(chave.replace("_", " "))
+            if regra.ferramenta in sugeridas or chave in sugeridas:
+                pontos += 10
+            candidatas.append((pontos, {
+                "ferramenta": regra.ferramenta,
+                "gatilho": chave,
+                "descricao": chave.replace("_", " ").lower(),
+            }))
+
+        candidatas.sort(key=lambda item: -item[0])
+        return [c for _pontos, c in candidatas[:limite]]
 
     def executar(
         self,
