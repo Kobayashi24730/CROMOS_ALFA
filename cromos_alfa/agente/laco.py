@@ -93,13 +93,113 @@ def _pedido_explicito_de_nota(texto: str) -> bool:
     return bool(tem_verbo and tem_alvo)
 
 
+def _normalizar_comando_lembrete(texto: str) -> str:
+    import unicodedata
+    valor = unicodedata.normalize("NFKD", (texto or "").lower())
+    valor = "".join(ch for ch in valor if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", valor).strip()
+
+
+def _eh_comando_gerenciar_lembretes(texto: str) -> bool:
+    normal = _normalizar_comando_lembrete(texto)
+    menciona = any(x in normal for x in ("lembrete", "lembretes", "lembrar o guilherme", "[]"))
+    verbo = re.search(
+        r"\b(?:apague|apagar|delete|deletar|limpe|limpar|edite|editar|ajuste|ajustar|"
+        r"altere|alterar|troque|trocar|substitua|substituir|remova|remover|tire|tirar|"
+        r"deixe|deixar|mantenha|manter|coloque|colocar)\b",
+        normal,
+    )
+    return bool(menciona and verbo)
+
+
+def _extrair_lembrete_personalizado(texto: str) -> str:
+    """Extrai o texto exato que o usuário quer manter no arquivo de lembretes."""
+    normal = (texto or "").strip()
+    padroes = (
+        r"\bso(?:mente)?\s+deixe\s+(.+)$",
+        r"\bdeixe\s+(?:apenas|somente)\s+(.+)$",
+        r"\b(?:coloque|coloca|escreva|escreve|mantenha|mantenha|substitua|troque)\s+(.+)$",
+        r"\b(?:ajuste|ajusta|edite|edita|altere|altera)\s+(?:ele|o lembrete|os lembretes)?\s*(?:para|por|como)\s+(.+)$",
+    )
+    trecho = ""
+    for padrao in padroes:
+        m = re.search(padrao, normal, flags=re.IGNORECASE)
+        if m:
+            trecho = m.group(1).strip()
+            break
+    if not trecho:
+        return ""
+
+    # Retira notas metalinguísticas, checkbox e pontuação duplicada; não
+    # inventa prazo, usuário ou verbo que não estejam no texto solicitado.
+    trecho = re.sub(r"\s*\(\s*sem prazo definido\s*\)\s*", " ", trecho, flags=re.IGNORECASE)
+    trecho = re.sub(r"^\s*[-*]?\s*\[\s*[xX]?\s*\]\s*", "", trecho)
+    trecho = trecho.strip(" \t\r\n\"'“”")
+    trecho = re.sub(r"\s+", " ", trecho).strip(" .,!;:")
+    if not trecho:
+        return ""
+    trecho = re.sub(r"\bo\s+guilherme\b", "o Guilherme", trecho, flags=re.IGNORECASE)
+    trecho = trecho[0].upper() + trecho[1:]
+    if trecho[-1] not in ".!?":
+        trecho += "."
+    return trecho
+
+
+def _alvo_personalizado_no_contexto(contexto_recente: Optional[list[dict[str, Any]]]) -> str:
+    for mensagem in reversed(list(contexto_recente or [])):
+        if mensagem.get("role") != "user":
+            continue
+        alvo = _extrair_lembrete_personalizado(str(mensagem.get("content") or ""))
+        if alvo:
+            return alvo
+    return ""
+
+
+def _plano_gerenciar_lembretes(
+    entrada_usuario: str,
+    contexto_recente: Optional[list[dict[str, Any]]] = None,
+) -> list[dict[str, Any]]:
+    from cromos_alfa.agente.notas import PASTA_NOTAS_PADRAO
+
+    normal = _normalizar_comando_lembrete(entrada_usuario)
+    alvo = _extrair_lembrete_personalizado(entrada_usuario)
+    if not alvo and (
+        any(v in normal for v in ("faca isso", "fassa isso", "faz isso", "pode limpar", "edite o lembrete", "edite os lembretes"))
+        or ("isso" in normal and any(v in normal for v in ("limpar", "limpe", "apagar", "apague", "edite", "editar")))
+    ):
+        alvo = _alvo_personalizado_no_contexto(contexto_recente)
+
+    # "apague os lembretes" sem outro texto-alvo significa limpar a nota.
+    # "apague tudo ... e só deixe X" significa substituir pelo item X.
+    quer_limpar = bool(re.search(r"\b(?:apague|apagar|delete|deletar|limpe|limpar)\b", normal))
+    caminho = PASTA_NOTAS_PADRAO / "Lembretes.md"
+
+    if alvo:
+        return [{"ferramenta": "editar_nota", "titulo": "Lembretes", "modo": "substituir_tudo", "conteudo": f"- {alvo}\n"}]
+
+    if quer_limpar:
+        return [{"ferramenta": "editar_nota", "titulo": "Lembretes", "modo": "substituir_tudo", "conteudo": ""}]
+
+    # Pedido específico para retirar os marcadores [] existentes, mantendo
+    # o texto dos lembretes. Salvar como lista simples, sem checkbox.
+    if "[]" in (entrada_usuario or "") or "checkbox" in normal:
+        conteudo = caminho.read_text(encoding="utf-8") if caminho.is_file() else ""
+        conteudo = re.sub(r"^(\s*[-*]\s*)\[\s*[xX]?\s*\]\s*", r"\1", conteudo, flags=re.MULTILINE)
+        return [{"ferramenta": "editar_nota", "titulo": "Lembretes", "modo": "substituir_tudo", "conteudo": conteudo}]
+
+    return []
+
+
 def _carregar_tipo_entrada(entrada_usuario: str):
     try:
         from cromos_alfa.agente.tipos_entrada import (
             carregar_tipos_padrao,
             classificar_entrada_heuristica,
         )
-        return classificar_entrada_heuristica(entrada_usuario, carregar_tipos_padrao())
+        tipos = carregar_tipos_padrao()
+        if _eh_comando_gerenciar_lembretes(entrada_usuario):
+            return next((t for t in tipos if t.chave == "correcao_estado"), None)
+        return classificar_entrada_heuristica(entrada_usuario, tipos)
     except Exception:
         return None
 
@@ -190,11 +290,29 @@ def _formatar_topico_composto(texto: str) -> str:
 
 def _extrair_acao_lembrete(texto: str) -> tuple[str, str]:
     bruto = (texto or "").strip()
-    prazo_match = re.search(r"\b(amanh[ãa]|hoje|todo dia|diariamente)\b", bruto, flags=re.IGNORECASE)
-    prazo = prazo_match.group(1).lower() if prazo_match else "sem prazo definido"
+    prazo = ""
+
+    # Datas explícitas e horários são capturados juntos para não perder precisão.
+    data_hora = re.search(
+        r"\b(?:dia\s*)?(\d{1,2}/\d{1,2}/\d{2,4})"
+        r"(?:\s*(?:às|as)\s*(\d{1,2}:\d{2})(?:\s*(?:horas?)?)?(?:\s*(da\s+manhã|da\s+tarde|da\s+noite))?)?",
+        bruto, flags=re.IGNORECASE,
+    )
+    if data_hora:
+        prazo = f"dia {data_hora.group(1)}"
+        if data_hora.group(2):
+            prazo += f" às {data_hora.group(2)}"
+        if data_hora.group(3):
+            prazo += f" {data_hora.group(3).lower()}"
+    else:
+        relativo = re.search(r"\b(amanh[ãa]|hoje|todo dia|diariamente)\b", bruto, flags=re.IGNORECASE)
+        prazo = relativo.group(1).lower() if relativo else ""
+        if prazo == "amanha":
+            prazo = "amanhã"
 
     padroes = (
-        r"\b(?:me lembre|me lembra|lembrar|lembre-me)\s+(?:de|que)\s+(.+)$",
+        r"\b(?:consegue|pode|poderia)\s+me\s+lembrar\s+de\s+(.+)$",
+        r"\b(?:me lembre|me lembra|me lembrar|lembrar|lembre-me|lembra-me)\s+(?:de|que)\s+(.+)$",
         r"\b(?:tenho que|preciso\s+(?:de\s+)?|devo)\s+(.+)$",
         r"\b(?:n[aã]o esquecer de|n[aã]o posso esquecer de)\s+(.+)$",
     )
@@ -207,9 +325,14 @@ def _extrair_acao_lembrete(texto: str) -> tuple[str, str]:
     if not acao:
         acao = bruto
 
+    acao = re.sub(r"\b(?:dia\s*)?\d{1,2}/\d{1,2}/\d{2,4}\b", "", acao, flags=re.IGNORECASE)
+    acao = re.sub(r"\b\d{1,2}:\d{2}\b", "", acao)
     acao = re.sub(r"\b(amanh[ãa]|hoje|todo dia|diariamente)\b", "", acao, flags=re.IGNORECASE)
-    acao = re.sub(r"\s+(?:e\s+)?(?:me lembra(?:\s+viu)?|me lebra(?:\s+viu)?|me lembre|lembra(?:\s+viu)?|viu|por favor|pfv)[.!?]*\s*$", "", acao, flags=re.IGNORECASE)
-    acao = re.sub(r"^\s*(?:amanh[ãa]|hoje)\s+", "", acao, flags=re.IGNORECASE)
+    acao = re.sub(r"^\s*(?:eu\s+)?", "", acao)
+    acao = re.sub(
+        r"\s+(?:e\s+)?(?:me lembra(?:\s+viu)?|me lebra(?:\s+viu)?|me lembre|lembra(?:\s+viu)?|viu|por favor|pfv)[.!?]*\s*$",
+        "", acao, flags=re.IGNORECASE,
+    )
     acao = re.sub(r"\s+", " ", acao).strip(" .,!?:;")
     if acao:
         acao = acao[0].lower() + acao[1:]
@@ -261,7 +384,10 @@ def _defaults_por_tipo(entrada_usuario: str) -> dict[str, Any]:
     return padroes
 
 
-def _plano_deterministico_por_tipo(tipo: Any, entrada_usuario: str) -> list[dict[str, Any]] | None:
+def _plano_deterministico_por_tipo(
+    tipo: Any, entrada_usuario: str,
+    contexto_recente: Optional[list[dict[str, Any]]] = None,
+) -> list[dict[str, Any]] | None:
     """Gera passos fechados para intenções de notas; None mantém o planejador LLM."""
     chave = getattr(tipo, "chave", "")
     usuario = "Guilherme"
@@ -315,8 +441,11 @@ def _plano_deterministico_por_tipo(tipo: Any, entrada_usuario: str) -> list[dict
         try:
             linha = modelo.format(usuario=usuario, acao=acao, prazo=prazo)
         except (KeyError, ValueError):
-            linha = f"Lembrar {usuario} de {acao} ({prazo})."
-        return [{"ferramenta": "salvar_nota", "titulo": titulo, "conteudo": f"- [ ] {linha}\n", "anexar": True}]
+            linha = f"Lembrar {usuario} de {acao}."
+        if not prazo:
+            linha = re.sub(r"\s*\(\s*\)\s*", " ", linha)
+        linha = re.sub(r"\s+", " ", linha).strip()
+        return [{"ferramenta": "editar_nota", "titulo": titulo, "modo": "anexar", "conteudo": f"- {linha}\n"}]
 
     if chave == "preferencia_gosto":
         preferencia = _extrair_preferencia(entrada_usuario)
@@ -328,9 +457,12 @@ def _plano_deterministico_por_tipo(tipo: Any, entrada_usuario: str) -> list[dict
             linha = modelo.format(usuario=usuario, preferencia=preferencia)
         except (KeyError, ValueError):
             linha = f"{usuario} {preferencia}."
-        return [{"ferramenta": "salvar_nota", "titulo": titulo, "conteudo": f"- {linha}\n", "anexar": True}]
+        return [{"ferramenta": "editar_nota", "titulo": titulo, "modo": "anexar", "conteudo": f"- {linha}\n"}]
 
     if chave == "correcao_estado":
+        if _eh_comando_gerenciar_lembretes(entrada_usuario):
+            return _plano_gerenciar_lembretes(entrada_usuario, contexto_recente)
+
         texto_norm = entrada_usuario.lower()
         topico = _extrair_topico_estudo(entrada_usuario)
         if not topico:
@@ -385,14 +517,14 @@ def _plano_deterministico_por_tipo(tipo: Any, entrada_usuario: str) -> list[dict
             ]
             linha_pendente = ""
             for linha in conteudo_atual.splitlines():
-                if "- [ ]" not in linha:
+                if "- [ ]" not in linha and "- " not in linha:
                     continue
                 linha_norm = linha.lower()
                 if palavras_acao and all(palavra in linha_norm for palavra in palavras_acao):
                     linha_pendente = linha
                     break
             if linha_pendente:
-                linha_concluida = linha_pendente.replace("- [ ]", "- [x]", 1)
+                linha_concluida = re.sub(r"^\s*[-*]\s*\[\s*[xX]?\s*\]\s*", "- ", linha_pendente)
                 if "concluído" not in linha_concluida.lower():
                     linha_concluida += " — concluído."
                 return [{
@@ -401,7 +533,7 @@ def _plano_deterministico_por_tipo(tipo: Any, entrada_usuario: str) -> list[dict
                 }]
             return [{
                 "ferramenta": "editar_nota", "titulo": titulo, "modo": "anexar",
-                "conteudo": f"- [x] Concluído: {acao}.\n",
+                "conteudo": f"- Concluído: {acao}.\n",
             }]
         return []
 
@@ -616,7 +748,9 @@ def _executar_passo(
     args = {
         k: v
         for k, v in passo.items()
-        if k != "ferramenta" and v is not None and v != ""
+        if k != "ferramenta"
+        and v is not None
+        and (v != "" or (k == "conteudo" and passo.get("modo") == "substituir_tudo"))
     }
 
     #? Caso 1: passo via gatilho explícito
@@ -759,7 +893,7 @@ def rodar_laco_agente(
     # nao pode trocar uma declaracao por pesquisa/acao externa.
     tipo_entrada = _carregar_tipo_entrada(entrada_usuario)
     tipo_chave = getattr(tipo_entrada, "chave", None)
-    plano_tipado = _plano_deterministico_por_tipo(tipo_entrada, entrada_usuario) if tipo_entrada else None
+    plano_tipado = _plano_deterministico_por_tipo(tipo_entrada, entrada_usuario, contexto_recente) if tipo_entrada else None
     if tipo_chave == "conteudo_tecnico" and not _pedido_explicito_de_nota(entrada_usuario):
         plano_tipado = []
 

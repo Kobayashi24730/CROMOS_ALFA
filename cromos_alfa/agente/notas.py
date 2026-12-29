@@ -444,6 +444,30 @@ def editar_nota(
         return {"ok": False, "texto": f"Título inválido: {exc}"}
 
     if not encontrou:
+        # Upsert explícito: editar com anexar/substituir_tudo também pode
+        # inicializar uma nota ausente. Isso evita exigir criação manual.
+        if modo in {"anexar", "substituir_tudo"}:
+            novo = args.get("conteudo")
+            if novo is None and modo == "anexar":
+                novo = args.get("trecho_novo")
+            if not isinstance(novo, str):
+                return {"ok": False, "texto": "Informe 'conteudo' como texto para criar a nota."}
+            if len(novo) > MAX_CHARS_CONTEUDO:
+                return {"ok": False, "texto": "Conteúdo da nota excede o limite permitido."}
+            try:
+                caminho.parent.mkdir(parents=True, exist_ok=True)
+                caminho.write_text(novo, encoding="utf-8")
+            except Exception as exc:
+                return {"ok": False, "texto": f"Erro ao criar nota '{slug}': {exc}"}
+            return {
+                "ok": True,
+                "texto": f"Nota '{slug}' criada com sucesso.",
+                "dados": {
+                    "titulo": slug, "arquivo": str(caminho), "modo": "criada",
+                    "links": extrair_links(novo),
+                    "backlinks": backlinks_de(slug, pasta=pasta_override),
+                },
+            }
         return {
             "ok": False,
             "texto": f"Nota '{slug}' não encontrada para editar.",
@@ -459,7 +483,12 @@ def editar_nota(
             "dados": {"titulo": slug},
         }
 
-    if modo == "anexar":
+    if modo == "substituir_tudo":
+        novo_texto = args.get("conteudo")
+        if not isinstance(novo_texto, str):
+            return {"ok": False, "texto": "Informe 'conteudo' para substituir toda a nota."}
+        ocorrencias = 1
+    elif modo == "anexar":
         acrescimo = args.get("conteudo")
         if acrescimo is None:
             acrescimo = args.get("trecho_novo")
@@ -586,14 +615,14 @@ def specs_notas(
     )
     spec_editar = FerramentaSpec(
         nome="editar_nota",
-        descricao="Edita parte de uma nota existente (substituir trecho ou anexar ao final).",
+        descricao="Edita uma nota Markdown: substitui um trecho, anexa conteúdo ou substitui o conteúdo inteiro.",
         parametros={
             "type": "object",
             "properties": {
                 "titulo": {"type": "string", "description": "Titulo da nota"},
                 "modo": {
                     "type": "string",
-                    "enum": ["substituir", "anexar"],
+                    "enum": ["substituir", "anexar", "substituir_tudo"],
                     "default": "substituir",
                 },
                 "trecho_antigo": {"type": "string"},

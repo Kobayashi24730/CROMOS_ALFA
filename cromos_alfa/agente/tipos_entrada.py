@@ -100,46 +100,83 @@ def carregar_tipos_padrao() -> list[TipoEntrada]:
     return carregar_tipos_entrada(caminho_padrao_tipos())
 
 
+def _tipo_por_chave(tipos: list[TipoEntrada], chave: str) -> TipoEntrada | None:
+    return next((tipo for tipo in tipos if tipo.chave == chave and tipo.ativo), None)
+
+
 def classificar_entrada_heuristica(
     texto: str, tipos: list[TipoEntrada]
 ) -> TipoEntrada | None:
-    """Classifica a mensagem original; a ordem da lista desempata por prioridade.
+    """Classifica a intenção sem confundir pedidos de lembrete com consultas.
 
-    Exemplos positivos têm peso alto; exemplos negativos vetam aquele tipo para
-    evitar que uma dúvida técnica seja confundida com uma declaração de estado.
+    A prioridade do JSON desempata pontuações; frases positivas reforçam a classe
+    e exemplos negativos vetam falsos positivos. Intenções inequívocas de edição,
+    criação de lembrete e consulta são resolvidas antes da pontuação genérica.
     """
     alvo = _norm(texto)
     if not alvo:
         return None
+
+    # Gestão explícita da nota de lembretes é uma correção, não a criação de
+    # um lembrete novo. Ex.: "apague os lembretes", "edite o lembrete".
+    menciona_lembrete = any(x in alvo for x in ("lembrete", "lembretes")) or "[]" in (texto or "")
+    verbo_gestao = re.search(
+        r"\b(?:apague|apagar|delete|deletar|limpe|limpar|edite|editar|ajuste|ajustar|"
+        r"altere|alterar|troque|trocar|substitua|substituir|remova|remover|tire|tirar)\b",
+        alvo,
+    )
+    if menciona_lembrete and verbo_gestao:
+        tipo = _tipo_por_chave(tipos, "correcao_estado")
+        if tipo:
+            return tipo
+
     eh_pergunta = (texto or "").strip().endswith("?")
+    # Consulta exige uma construção interrogativa/recuperativa real. A palavra
+    # isolada "lembrar" não transforma "me lembrar de lavar" em consulta.
+    consulta_explicita = any(
+        frase in alvo for frase in (
+            "o que eu to", "o que eu estou", "o que estou", "o que eu tenho",
+            "quais sao meus lembretes", "o que tem nos lembretes",
+            "tenho algo pra", "tenho algo para", "lembra o que eu",
+            "lembra o que combinamos", "me lembra o que", "minhas notas", "o que foi salvo",
+        )
+    )
+    consulta_de_contexto = eh_pergunta and (
+        ("lembrete" in alvo and any(x in alvo for x in ("no lembrete", "nos lembretes", "esse lembrete")))
+        or ("nota" in alvo and any(x in alvo for x in ("minha", "minhas", "o que tem")))
+    )
+    if consulta_explicita or consulta_de_contexto:
+        tipo = _tipo_por_chave(tipos, "consulta_memoria")
+        if tipo:
+            return tipo
+
+    # Pedidos diretos como "você consegue me lembrar de X amanhã?" continuam
+    # sendo criação de lembrete mesmo quando a frase termina com interrogação.
+    pedido_lembrete = re.search(
+        r"\b(?:me lembre|me lembra|me lembrar|lembre-me|lembra-me|"
+        r"consegue me lembrar|pode me lembrar|poderia me lembrar|lembrar de|"
+        r"nao esquecer de|nao posso esquecer de)\b",
+        alvo,
+    ) or (re.search(r"\btenho que\b", alvo) and re.search(r"\b(amanha|hoje|\d{1,2}/\d{1,2})\b", alvo))
+    if pedido_lembrete:
+        tipo = _tipo_por_chave(tipos, "lembrete_tarefa")
+        if tipo:
+            return tipo
 
     melhor: TipoEntrada | None = None
     melhor_score = 0
     for tipo in tipos:  # a lista já vem na prioridade definida no JSON
-        negativos = [e for e in tipo.exemplos_negativos if _contem_frase(alvo, e)]
-        if negativos:
+        if any(_contem_frase(alvo, e) for e in tipo.exemplos_negativos):
             continue
-
         positivos = [e for e in tipo.exemplos_positivos if _contem_frase(alvo, e)]
         score = 100 + max((len(_norm(e)) for e in positivos), default=0) if positivos else 0
-
         for palavra in tipo.palavras_chave:
             frase = _norm(palavra)
             if frase and _contem_frase(alvo, frase):
                 score += 12 if " " in frase else 4
-
-        # Perguntas de recuperação têm precedência sobre uma palavra como
-        # "estudando" que também possa aparecer numa declaração de estado.
-        if tipo.chave == "consulta_memoria" and eh_pergunta:
-            if any(q in alvo for q in ("o que ", "qual ", "quais ", "lembra", "tenho algo")) and any(
-                termo in alvo for termo in ("estud", "lembra", "nota", "amanha", "combin", "salv")
-            ):
-                score += 30
-
         if score > melhor_score:
             melhor_score = score
             melhor = tipo
-
     return melhor
 
 
