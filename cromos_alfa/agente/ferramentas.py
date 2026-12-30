@@ -210,7 +210,7 @@ class RegistroFerramentas:
         return rt, regra
 
     def aplicar_config_banco(self, linhas: list[dict[str, Any]]) -> dict[str, list[str]]:
-        """Aplica apenas metadata do banco em ferramentas já registradas em Python."""
+        #? Aplica apenas metadata do banco em ferramentas já registradas em Python.
         aplicadas: list[str] = []
         ignoradas: list[str] = []
 
@@ -254,11 +254,9 @@ class RegistroFerramentas:
         #? Etapa 2 do fluxo: a partir da descricao ABSTRATA do passo (sem o
         #? modelo conhecer ferramentas), devolve as candidatas provaveis:
         #? ferramentas Python (ler_nota, salvar_nota...) e gatilhos do banco
-        #? via executar_acao. O modelo escolhe a melhor so entre estas.
-        #? Sinal de tipos de entrada (data/tipos_entrada.json): ferramentas
-        #? sugeridas do tipo classificado ganham bonus; em tipos
-        #? "nao_salvar" (conteudo_tecnico/acao_externa), salvar_nota sai da
-        #? lista salvo pedido explicito de salvar no proprio passo.
+        #? via executar_acao. O seletor escolhe a melhor somente entre estas.
+        #? Permissões e tipo de intenção já foram definidos pelo Intent Engine.
+        #? Aqui fazemos apenas a busca lexical de ferramentas compatíveis.
         consulta = _sem_acento(descricao_passo or "")
         tokens = [t for t in re.findall(r"[a-z0-9]+", consulta) if len(t) >= 3]
 
@@ -271,32 +269,13 @@ class RegistroFerramentas:
                     total += 1
             return total
 
-        sugeridas: set[str] = set()
-        bloquear_salvar = False
-        try:
-            from cromos_alfa.agente.tipos_entrada import (
-                carregar_tipos_padrao,
-                classificar_entrada_heuristica,
-            )
-            tipo = classificar_entrada_heuristica(descricao_passo, carregar_tipos_padrao())
-            if tipo is not None:
-                sugeridas = set(tipo.ferramentas_sugeridas)
-                bloquear_salvar = tipo.politica_notas == "nao_salvar" and not any(
-                    p in consulta for p in ("salva", "salvar", "anota", "anotar", "registra")
-                )
-        except Exception:
-            sugeridas = set()
-            bloquear_salvar = False
-
+        # A política e as permissões vêm do PlanoInterpretado. O registro não
+        # reclassifica a descrição: apenas encontra ferramentas/gatilhos candidatos.
         candidatas: list[tuple[int, dict[str, Any]]] = []
         for rt in self._runtimes.values():
             if not rt.ativo or rt.nome == "executar_acao":
                 continue
-            if bloquear_salvar and rt.nome == "salvar_nota":
-                continue
             pontos = _score(f"{rt.nome} {rt.descricao}")
-            if rt.nome in sugeridas:
-                pontos += 10
             candidatas.append((pontos, {
                 "ferramenta": rt.nome,
                 "gatilho": None,
@@ -308,8 +287,6 @@ class RegistroFerramentas:
             if not regra.ativo:
                 continue
             pontos = 2 * _score(chave.replace("_", " ")) + _score(regra.descricao)
-            if regra.ferramenta in sugeridas or chave in sugeridas:
-                pontos += 10
             candidatas.append((pontos, {
                 "ferramenta": regra.ferramenta,
                 "gatilho": chave,
