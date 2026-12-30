@@ -780,6 +780,7 @@ def rodar_laco_agente(
         resposta = resposta_det
     else:
         system_final = (
+            "[RESPOSTA_FINAL] Responda em texto corrido, nunca em JSON. "
             "Você é o CROMOS_ALFA, um assistente pessoal local. "
             "Responda em português e atenda TODAS as intenções marcadas para resposta. "
             "Uma intenção de salvar/editar notas não substitui uma pergunta técnica presente na mesma mensagem. "

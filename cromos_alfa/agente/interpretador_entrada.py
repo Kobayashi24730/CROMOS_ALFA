@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 from dataclasses import dataclass, field
@@ -22,6 +23,30 @@ def _pedido_explicito_de_nota(texto: str) -> bool:
     )
     tem_alvo = re.search(r"\b(?:nota|notas|snippet|trecho|estudo|estudando|lembrete)\b", normalizado)
     return bool(tem_verbo and tem_alvo)
+
+
+def _eh_consulta_de_notas(texto: str) -> bool:
+    """Pergunta sobre o que ja esta guardado ("voce tem algum lembrete?", "quais minhas notas?")."""
+    normal = re.sub(r"[^a-z0-9+# ]+", " ", _normalizar_comando_lembrete(texto))
+    normal = re.sub(r"\s+", " ", normal).strip()
+    alvo = re.search(r"\b(?:lembretes?|notas?|estudos?|anotac\w+)\b", normal)
+    pergunta = re.search(
+        r"\b(?:tem|tenho|ha|existe|existem|quais|qual|mostre|mostra|liste|lista|veja|ver|leia|ler|"
+        r"consulte|consulta|cade|o que tem)\b", normal)
+    pede_criar = re.search(r"\b(?:cria|crie|criar|salva|salve|salvar|anota|anote|anotar|me lembre)\b", normal)
+    return bool(alvo and pergunta and not pede_criar)
+
+
+def _corrigir_chave_tipo(chave: str, segmento: str, validas: set[str]) -> str:
+    """Corrige o tipo devolvido pelo LLM: erro de digitacao e consulta mal classificada."""
+    chave = (chave or "").strip().lower()
+    if chave not in validas:
+        parecida = difflib.get_close_matches(chave, sorted(validas), n=1, cutoff=0.75)
+        chave = parecida[0] if parecida else chave
+    if (chave in {"fato_estado", "conversa", "lembrete_tarefa", "preferencia_gosto"}
+            and "consulta_memoria" in validas and _eh_consulta_de_notas(segmento)):
+        return "consulta_memoria"
+    return chave
 
 
 def _extrair_nota_explicita(texto: str) -> Optional[dict[str, Any]]:
@@ -560,6 +585,13 @@ class PlanoInterpretado:
         return fila
 
 
+_INICIO_PEDIDO_COLADO = (
+    r"\s+(?=(?:(?:voce|você)\s+)?(?:pode|poderia|consegue)\s+me\s+"
+    r"(?:mandar|enviar|passar|fornecer|mostrar|explicar|retornar|dar|gerar|ensinar)\b|"
+    r"me\s+(?:mande|envie|passe|mostre|d[êe]|gere|ensine|explique)\b)"
+)
+
+
 def _segmentar_mensagem(texto: str) -> list[str]:
     """Separa pedidos independentes sem quebrar listas e expressões C++/C#.
 
@@ -610,6 +642,10 @@ def _segmentar_mensagem(texto: str) -> list[str]:
             subpartes = re.split(
                 rf"\s+e\s+(?={inicio_intencao})", parte, flags=re.IGNORECASE
             )
+            subpartes = [
+                q for sp in subpartes
+                for q in re.split(_INICIO_PEDIDO_COLADO, sp, flags=re.IGNORECASE)
+            ]
             partes.extend(
                 p.strip(" \t.,!?;:")
                 for p in subpartes
@@ -706,8 +742,8 @@ def _construir_plano_global(
     for indice, item in enumerate(intencoes_brutas[:8]):
         if not isinstance(item, dict):
             return None
-        chave = str(item.get("tipo") or "").strip().lower()
         segmento = str(item.get("texto") or "").strip()
+        chave = _corrigir_chave_tipo(str(item.get("tipo") or ""), segmento, chaves_validas)
         if chave not in chaves_validas or not segmento:
             return None
 
@@ -897,4 +933,3 @@ def interpretar_entrada(
         resumo="Plano de contingência por regras locais.",
         origem="heuristica_fallback",
     )
-

@@ -14,15 +14,19 @@ from cromos_alfa.nlp.config import (
 #? marcadores sao os campos do pedido, nao listas de ferramentas.
 _MARCADORES_PLANEJADOR = ("PEDIDO:", "CONVERSA_RECENTE:", "PASSO_ATUAL:", "FERRAMENTAS_CANDIDATAS:", "FATOS_CONHECIDOS:", '"passos"', '"ferramenta"')
 _CLIENTES_CACHE: dict[tuple[str, float], ollama.Client] = {}
+OPENROUTER_BASE_URL_PADRAO = "https://openrouter.ai/api/v1"
+OPENROUTER_MODELO_PADRAO = "openrouter/free"
+
+def _provedor_ativo() -> str:
+    env_host = os.getenv("OLLAMA_HOST")
+    return (host or env_host or OLLAMA_HOST or "http://127.0.0.1:11434").strip()
 
 def _resolver_host(host: Optional[str] = None) -> str:
     env_host = os.getenv("OLLAMA_HOST")
     return (host or env_host or OLLAMA_HOST or "http://127.0.0.1:11434").strip()
 
 def _obter_cliente(host: Optional[str] = None, timeout: Optional[float] = None) -> ollama.Client:
-    import os as _os
-
-    host_efetivo = (host or _os.getenv("OLLAMA_HOST") or OLLAMA_HOST or "http://127.0.0.1:11434").strip()
+    host_efetivo = (host or os.getenv("OLLAMA_HOST") or OLLAMA_HOST or "http://127.0.0.1:11434").strip()
     timeout_efetivo = float(timeout if timeout is not None else OLLAMA_TIMEOUT)
     chave = (host_efetivo, timeout_efetivo)
 
@@ -40,14 +44,82 @@ def _montar_opcoes(temperature: Optional[float] = None, num_ctx: Optional[int] =
         opcoes["temperature"] = float(temperature)
     return opcoes
 
-def _extrair_conteudo(response: Any) -> str:
+def _extrair_conteudo_ollama(response: Any) -> str:
     if isinstance(response, dict):
         msg = response.get("message") or {}
         return str(msg.get("content") or "").strip()
     msg = getattr(response, "message", None)
-    if msg is not None:
+    if msg is not None: 
         return str(getattr(msg, "content", "") or "").strip()
     return ""
+
+def _eh_chamada_planejador(system: str, user: str) -> bool:
+    sys_low = (system or "").lower()
+    #? A resposta final ao usuario e texto livre, mesmo que o payload cite "ferramenta"/"passos".
+    if "[resposta_final]" in sys_low:
+        return False   
+    if ("planejador" in sys_low or "seletor" in sys_low) and "json" in sys_low:
+        return True
+    return any(marcador in user for marcador in _MARCADORES_PLANEJADOR)
+
+def _resolver_modelo_openrouter(modelo: Optional[str]) -> str:
+    env_model = (os.getenv("OPENROUTER_MODEL") or "").strip()
+    if env_model:
+        return env_model
+    if modelo and "/" in modelo:
+        return modelo.strip()
+    return OPENROUTER_MODELO_PADRAO
+
+def _chamar_openrouter(
+    mensagens: list[dict[str, str]],
+    *,
+    modelo: Optional[str] = None,
+    temperature: Optional[float] = None,
+    max_tokens: Optional[int] = None,
+    forcar_json: bool = False,
+    timeout: Optional[float] = None,
+) -> str:
+    api_key = (os.getenv("OPENROUTER_API_KEY") or "").strip()
+    if not api_key:
+        return RuntimeError("OPENROUTER_API_KEY não configurada no ambiente.")
+
+    base_url = (os.getenv("OPENROUTER_BASE_URL") or OPENROUTER_BASE_URL_PADRAO).strip()
+    timeout_efetivo = float(timeout if timeout is not None else OLLAMA_TIMEOUT)
+
+    headers: dict[str, str] = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    if referer := (os.getenv("OPENROUTER_REFERER") or "").strip():
+        headers["HTTP-Referer"] = referer
+    if title := (os.getenv("OPENROUTER_TITLE") or "").strip():
+        headers["X-OpenRouter-Title"] = title
+
+    payload: dict[str, Any] = {
+        "model": _resolver_modelo_openrouter(modelo),
+        "messages": list(mensagens),
+    }
+    if temperature is not None:
+        payload["temperature"] = float(temperature)
+    if max_tokens is not None:
+        payload["max_tokens"] = int(max_tokens)
+    if forcar_json:
+        payload["response_format"] = {"type": "json_object"}
+
+    resp = requests.post(
+        f"{base_url}/chat/completions",
+        headers=headers,
+        json=payload,
+        timeout=timeout_efetivo,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+
+    choices = data.get("choices") or []
+    if not choices:
+        return ""
+    msg = (choices[0] or {}).get("message") or {}
+    return str(msg.get("content") or "").strip()
 
 def consultar_llm(
     mensagens: list[dict[str, str]],
@@ -58,6 +130,13 @@ def consultar_llm(
     keep_alive: Optional[str] = None,
     host: Optional[str] = None,
 ) -> str:
+    if _provedor_ativo() == "openrouter":
+        return _chamar_openrouter(
+            mensagens,
+            modelo=modelo,
+            temperature=temperature,
+        )
+    
     cliente = _obter_cliente(host=host)
     response = cliente.chat(
         model=modelo or MODELO_OLLAMA,
@@ -65,13 +144,7 @@ def consultar_llm(
         keep_alive=keep_alive if keep_alive is not None else OLLAMA_KEEP_ALIVE,
         options=_montar_opcoes(temperature=temperature, num_ctx=num_ctx),
     )
-    return _extrair_conteudo(response)
-
-def _eh_chamada_planejador(system: str, user: str) -> bool:
-    sys_low = (system or "").lower()
-    if ("planejador" in sys_low or "seletor" in sys_low) and "json" in sys_low:
-         return True
-    return any(marcador in user for marcador in _MARCADORES_PLANEJADOR)
+    return _extrair_conteudo_ollama(response)
 
 def criar_gerador_texto(
     modelo: str = MODELO_OLLAMA,
@@ -91,6 +164,14 @@ def criar_gerador_texto(
         ]
 
         usar_json = forcar_json_planejador and _eh_chamada_planejador(system, user)
+        if _provedor_ativo() == "openrouter":
+            return _chamar_openrouter(
+                mensagens,
+                modelo=modelo,
+                temperature=temperature,
+                max_tokens=200 if usar_json else None,
+                forcar_json=usar_json,
+            )
         kwargs: dict[str, Any] = {
             "model": modelo or MODELO_OLLAMA,
             "messages": mensagens,
@@ -105,5 +186,5 @@ def criar_gerador_texto(
 
         cliente = _obter_cliente(host=host)
         response = cliente.chat(**kwargs)
-        return _extrair_conteudo(response)
+        return _extrair_conteudo_ollama(response)
     return gerar_texto

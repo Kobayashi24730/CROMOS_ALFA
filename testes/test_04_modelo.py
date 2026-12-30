@@ -101,5 +101,33 @@ class TesteModelo(unittest.TestCase):
                 json.loads(txt[txt.find("{"): txt.rfind("}") + 1])
 
 
+class TesteRegressoesDoLog(unittest.TestCase):
+    """Bugs vistos no teste real de 30/12: tipo digitado errado, consulta mal classificada, JSON na resposta final."""
+
+    def _plano_com_llm(self, frase, json_llm):
+        from cromos_alfa.agente.interpretador_entrada import interpretar_entrada
+        return interpretar_entrada(frase, None, lambda s, p: json_llm)
+
+    def test_tipo_com_erro_de_digitacao_do_llm_nao_derruba_o_plano(self):
+        j = json.dumps({"resumo": "x", "intencoes": [{"tipo": "lembrante_tarefa", "texto": "me lembre de lavar meu sapato amanha",
+                        "objetivo": "x", "responder": True, "depende_de": [], "passos": []}]})
+        plano = self._plano_com_llm("me lembre de lavar meu sapato amanha", j)
+        self.assertEqual(plano.origem, "planejador_llm")
+        self.assertEqual(plano.intencoes[0].tipo, "lembrete_tarefa")
+
+    def test_pergunta_sobre_lembretes_le_a_nota_mesmo_se_o_llm_errar_o_tipo(self):
+        j = json.dumps({"resumo": "x", "intencoes": [{"tipo": "fato_estado", "texto": "voce tem algum lembrete para min?",
+                        "objetivo": "x", "responder": True, "depende_de": [], "passos": []}]})
+        plano = self._plano_com_llm("voce tem algum lembrete para min?", j)
+        i = plano.intencoes[0]
+        self.assertEqual(i.tipo, "consulta_memoria")
+        self.assertEqual([(p["ferramenta"], p["titulo"]) for p in i.passos], [("ler_nota", "Lembretes")])
+
+    def test_resposta_final_nunca_e_forcada_a_json(self):
+        from cromos_alfa.nlp.llm import _eh_chamada_planejador
+        payload = '{"pedido_original": "x", "resultados_execucao": [{"ferramenta": "salvar_nota"}]}'
+        self.assertFalse(_eh_chamada_planejador("[RESPOSTA_FINAL] Responda em texto", payload))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
