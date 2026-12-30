@@ -8,7 +8,7 @@ Em vez de tratar cada mensagem como uma única tarefa, o CROMOS está sendo orga
 
 > Estou estudando C++ e quero um exemplo de lista encadeada.
 
-pode produzir duas responsabilidades: registrar o estudo de C++ e responder ao pedido técnico com um exemplo de código. A segmentação também trata construções como “estou estudando C++ então poderia me mandar um código” como duas intenções, evitando que o pedido técnico entre no título da nota.
+pode produzir duas responsabilidades: registrar o estudo de C++ e responder ao pedido técnico com um exemplo de código. O caminho principal não depende de encontrar palavras como “e” ou vírgulas: o planejador recebe a mensagem inteira e decide semanticamente quantas intenções existem, quais operações cada uma exige e se alguma delas precisa de uma resposta.
 
 ---
 
@@ -29,18 +29,25 @@ O objetivo é que a conversa, as notas e as ferramentas trabalhem como partes de
 ## Arquitetura atual
 
 ```text
-Mensagem do usuário
+Mensagem completa do usuário
         |
         v
-CROMOS Intent Engine
+Planejador semântico (uma chamada)
         |
-        +--> identifica uma ou mais intenções
-        +--> extrai os dados relevantes
-        +--> define operações e ferramentas permitidas
-        +--> monta um plano estruturado
+        +--> identifica objetivos e intenções independentes
+        +--> decide o que responder e o que executar
+        +--> define ordem e dependências
+        +--> descreve operações abstratas (sem nomes de ferramentas)
         |
         v
-Laco do agente
+Intent Engine — validação local
+        |
+        +--> valida tipos, políticas e permissões
+        +--> converte intenções em operações permitidas
+        +--> rejeita argumentos e operações fora do contrato
+        |
+        v
+Laço do agente
         |
         +--> executa as operações na ordem definida
         +--> valida as permissões de cada ferramenta
@@ -60,17 +67,17 @@ Contexto recuperável em conversas futuras
 
 ### CROMOS Intent Engine
 
-O módulo `cromos_alfa/agente/interpretador_entrada.py` é o ponto central de interpretação. Ele recebe a mensagem original e produz um `PlanoInterpretado` com uma ou mais `IntencaoInterpretada`.
+O módulo `cromos_alfa/agente/interpretador_entrada.py` é o ponto central de interpretação. No caminho principal, ele envia a mensagem completa ao `SYSTEM_PLANEJADOR` em uma única chamada. O modelo devolve um plano semântico com resumo, intenções atômicas, objetivos, operações abstratas, necessidades de resposta e dependências entre intenções.
 
-Entre as responsabilidades atuais estão:
+O planejador decide **o que o usuário quer alcançar**, quantas intenções existem, quais precisam de resposta, quais exigem operações, a ordem e as dependências. Ele não escolhe ferramentas, não define permissões e não executa ações. Depois que o plano é validado, o Intent Engine:
 
-1. Classificar a entrada usando `data/tipos_entrada.json`.
-2. Separar pedidos independentes dentro de uma mesma mensagem.
-3. Extrair dados para notas, consultas e lembretes.
-4. Definir a política de notas e as ferramentas permitidas para cada intenção.
-5. Resolver referências como “depois consulte essa nota”, apontando para a nota criada anteriormente no mesmo turno.
+1. Confere cada tipo contra `data/tipos_entrada.json` e deriva as permissões localmente.
+2. Extrai deterministicamente argumentos seguros para fatos, lembretes, preferências, correções e consultas.
+3. Mantém operações externas e pedidos explícitos de nota como passos abstratos, que passarão pela seleção restrita de ferramentas.
+4. Resolve referências como “depois consulte essa nota”, apontando para a nota criada anteriormente no mesmo plano.
+5. Preserva quais intenções exigem uma resposta conversacional, para a resposta final atender também pedidos técnicos que acompanhem uma ação.
 
-O chat entrega o plano ao laço do agente. O laço consome esse mesmo plano, sem classificar novamente a mensagem original.
+O segmentador por regras não é mais o caminho principal. Ele fica como fallback quando o modelo não está disponível ou devolve um plano inválido. O chat entrega ao laço exatamente o mesmo `PlanoInterpretado`; o laço não classifica novamente a mensagem original.
 
 ### Tipos de entrada
 
@@ -114,7 +121,7 @@ Os links `[[Python]]` e `[[C++]]` permitem relacionar conhecimentos. Os backlink
 
 `cromos_alfa/agente/ferramentas.py` contém o registro e a validação das ferramentas. `registro_padrao.py` registra as operações padrão, incluindo leitura, gravação e edição de notas.
 
-O laço do agente recebe as operações estruturadas do Intent Engine, valida a ferramenta contra as permissões da intenção e executa. Uma resposta de sucesso deve refletir o retorno real do handler; uma operação simulada, recusada ou com erro não deve ser anunciada como gravação real.
+O laço do agente recebe as operações estruturadas do Intent Engine, publica o resumo e os objetivos do plano, valida cada ferramenta contra as permissões da intenção e executa as operações na ordem planejada. Dependências entre intenções são preservadas no plano e a fila mantém a ordem declarada. Uma resposta de sucesso deve refletir o retorno real do handler; uma operação simulada, recusada ou com erro não deve ser anunciada como gravação real.
 
 Ações externas são encaminhadas pelo registro de ações. A autorização e a confirmação continuam sendo verificadas pelo sistema de execução, e não devem ser concedidas pelo modelo apenas por texto gerado.
 
@@ -128,13 +135,14 @@ Ações externas são encaminhadas pelo registro de ações. A autorização e a
 - `cromos_alfa/speech/stt.py`: captura áudio e realiza transcrição via Whisper, se as dependências estiverem instaladas.
 - `cromos_alfa/main.py`: interface de terminal, status de execução e comandos de sessão.
 
-#### Ciclo de progresso e resposta
+#### Ciclo de planejamento, progresso e resposta
 
-A interface agora diferencia três coisas que não devem ser confundidas:
+A interface apresenta o plano global antes da execução, em seguida mostra as etapas e só depois entrega a resposta:
 
-1. **Etapa iniciada:** o CROMOS informa qual operação está executando.
-2. **Etapa concluída ou com falha:** mostra o resultado real da ferramenta, sem encerrar o turno.
-3. **Resposta final:** depois que o laço termina de consumir as intenções e o texto é produzido, `chat_process()` emite `tipo="final"`, `categoria="final"` e `finalizado=True`.
+1. **Plano pronto:** mostra o resumo, os objetivos identificados e as operações previstas.
+2. **Etapa iniciada:** o CROMOS informa qual operação está executando.
+3. **Etapa concluída ou com falha:** mostra o resultado real da ferramenta, sem encerrar o turno.
+4. **Resposta final:** depois que o laço termina de consumir as intenções e o texto é produzido, `chat_process()` emite `tipo="final"`, `categoria="final"` e `finalizado=True`.
 
 Os eventos de ferramenta usam `categoria="evento"` e sempre `finalizado=False`; os eventos de atividade usam `categoria="progresso"` e também não encerram o turno. O sinal final não transporta o texto, evitando duplicação: `chat_process()` continua retornando a resposta e `entregar_resposta()` a apresenta uma única vez. Falhas do callback visual não interrompem a execução do agente. O guia `guia_eventos_respostas.md` documenta o contrato.
 
@@ -146,13 +154,12 @@ Entrada:
 Estou estudando Python e depois consulte essa nota.
 ```
 
-Plano esperado:
+Plano semântico esperado:
 
-1. Classificar a primeira parte como `fato_estado`.
-2. Criar ou atualizar `data/notas/estudo/Python.md`.
-3. Reconhecer a segunda parte como `consulta_memoria`.
-4. Resolver “essa nota” para `estudo/Python`.
-5. Ler exatamente a nota que acabou de ser gravada.
+1. `fato_estado`: objetivo “registrar o estudo atual”; gerar a operação de criar/atualizar `data/notas/estudo/Python.md`.
+2. `consulta_memoria`: objetivo “consultar a nota recém-criada”; declarar dependência da primeira intenção.
+3. Resolver “essa nota” para `estudo/Python`.
+4. Executar a gravação antes da leitura e compor a resposta com o resultado real.
 
 Outro exemplo:
 
@@ -264,8 +271,10 @@ A ponte C++/runtime e o acesso ao PostgreSQL não foram executados neste ambient
 
 O CROMOS_ALFA está em desenvolvimento. Esta entrega consolida a separação entre interpretação e execução e corrige os cenários cobertos pelos testes. Próximas evoluções naturais incluem:
 
-- ampliar a segmentação de mensagens com várias intenções sem quebrar expressões técnicas;
-- validar a composição de respostas com o modelo Ollama real;
+- validar o plano semântico gerado pelo Ollama real em mensagens livres com várias intenções;
+- validar com o modelo real a classificação e a execução condicionada por dependências;
+- transferir a persona completa do prompt de conversa para a resposta composta pelo laço;
+- validar a composição das respostas técnicas com o modelo Ollama real;
 - ampliar a recuperação semântica das notas e seus relacionamentos;
 - integrar lembretes a um agendador do sistema, caso o comportamento de notificação seja desejado;
 - executar testes integrados com a ponte C++ e PostgreSQL no ambiente completo.

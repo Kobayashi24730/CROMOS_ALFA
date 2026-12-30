@@ -112,7 +112,7 @@ def _deve_usar_agente(texto: str) -> bool:
     """Compatibilidade: decide pela saída do Intent Engine, sem classificador paralelo."""
     try:
         plano = interpretar_entrada(texto, contexto_recente=list(estado.historico_sessao[-8:]))
-        return bool(plano.deve_usar_agente or parece_comando_imperativo(texto))
+        return bool(plano.deve_usar_agente)
     except Exception:
         return parece_comando_imperativo(texto)
 
@@ -514,10 +514,7 @@ def chat_process(texto_usuario: str, *, on_progresso: Optional[Any] = None) -> s
     usar_agente = bool(
         MODO_AGENTE
         and plano_interpretado is not None
-        and (
-            plano_interpretado.deve_usar_agente
-            or parece_comando_imperativo(texto_limpo)
-        )
+        and plano_interpretado.deve_usar_agente
     )
     if usar_agente:
         try:

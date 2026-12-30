@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -40,7 +41,8 @@ class ModeloGravador:
 
 def _roteiro(system: str, prompt: str) -> str:
     s = system.lower()
-    pedido = prompt.split("PEDIDO:")[-1].lower()
+    pedido_bruto = prompt.split("PEDIDO:")[-1].strip()
+    pedido = pedido_bruto.lower()
     if "seletor" in s:
         if "teste_cromos" in pedido and ("leia" in pedido or "ler" in pedido):
             return '{"ferramenta": "ler_nota", "gatilho": null, "args": {"titulo": "Teste_CROMOS"}}'
@@ -48,11 +50,75 @@ def _roteiro(system: str, prompt: str) -> str:
             return ('{"ferramenta": "salvar_nota", "gatilho": null, '
                     '"args": {"titulo": "Teste_CROMOS", "conteudo": "Teste de gravação"}}')
         return '{"ferramenta": null}'
-    if "planejador" in s:
-        if "teste_cromos" in pedido:
-            return json.dumps({"passos": [
-                {"descricao": "criar a nota Teste_CROMOS", "titulo": "Teste_CROMOS", "conteudo": "Teste de gravação"},
-                {"descricao": "ler a nota Teste_CROMOS", "titulo": "Teste_CROMOS"}]}, ensure_ascii=False)
+
+    if "planejador de intenções" in s:
+        intencoes = []
+        nota = re.search(
+            r'(?:crie|criar|cria|salve|salvar|anote|anotar)\s+(?:uma\s+)?nota\s+'
+            r'(?:chamada|com\s+nome|nomeada)\s+([\w+#.-]+)',
+            pedido_bruto,
+            flags=re.IGNORECASE,
+        )
+        if nota:
+            fim = re.search(r'\bdepois\s+(?:leia|ler|consulte|consulte|abra)\b', pedido_bruto, re.I)
+            texto_nota = pedido_bruto[:fim.start()].strip(' .') if fim else pedido_bruto
+            intencoes.append({
+                "tipo": "pedido_nota", "texto": texto_nota,
+                "objetivo": "Criar a nota solicitada", "responder": False,
+                "depende_de": [], "passos": [],
+            })
+            if fim:
+                intencoes.append({
+                    "tipo": "consulta_memoria", "texto": pedido_bruto[fim.start():].strip(),
+                    "objetivo": "Ler a nota recém-criada", "responder": True,
+                    "depende_de": [0], "passos": [],
+                })
+            return json.dumps({"resumo": "Criar e, se pedido, consultar a nota", "intencoes": intencoes}, ensure_ascii=False)
+
+        estudo = re.search(r'\b(?:estou|to|tô)\s+(?:estudando|aprendendo)\s+([a-z0-9+#.-]+)', pedido, re.I)
+        if estudo:
+            topico = estudo.group(1)
+            intencoes.append({
+                "tipo": "fato_estado", "texto": f"Estou estudando {topico}",
+                "objetivo": "Registrar o estudo atual", "responder": False,
+                "depende_de": [], "passos": [],
+            })
+
+        consulta = re.search(r'\b(?:depois\s+)?(?:consulte|consulta|leia|ler)\s+(?:essa|esta|a)?\s*nota', pedido)
+        if consulta:
+            intencoes.append({
+                "tipo": "consulta_memoria", "texto": pedido_bruto[consulta.start():].strip(),
+                "objetivo": "Consultar a nota mencionada", "responder": True,
+                "depende_de": [0] if intencoes else [], "passos": [],
+            })
+
+        pede_codigo = any(palavra in pedido for palavra in ("codigo", "código", "exemplo", "lista encadeada", "print"))
+        if pede_codigo:
+            inicio_tecnico = re.search(
+                r"\b(?:quero|queria|pode|poderia|consegue|conseguiria)\s+(?:me\s+)?"
+                r"(?:mandar|enviar|mostrar|explicar|passar)?\s*(?:um|uma)?\s*"
+                r"(?:c[oó]digo|exemplo|programa|lista)\b|"
+                r"\b(?:me\s+)?(?:mande|mostre|envie|explique)\s+(?:um|uma)?\s*"
+                r"(?:c[oó]digo|exemplo|programa|lista)\b",
+                pedido_bruto,
+                flags=re.IGNORECASE,
+            )
+            texto_tecnico = pedido_bruto[inicio_tecnico.start():].strip() if inicio_tecnico else pedido_bruto
+            intencoes.append({
+                "tipo": "conteudo_tecnico", "texto": texto_tecnico,
+                "objetivo": "Produzir o código ou explicação solicitado", "responder": True,
+                "depende_de": [], "passos": [],
+            })
+
+        if not intencoes:
+            intencoes.append({
+                "tipo": "conversa", "texto": pedido_bruto,
+                "objetivo": "Responder à mensagem", "responder": True,
+                "depende_de": [], "passos": [],
+            })
+        return json.dumps({"resumo": "Plano simulado para testes", "intencoes": intencoes}, ensure_ascii=False)
+
+    if "planejador legado" in s:
         return '{"passos": []}'
     return "(resposta livre simulada)"
 

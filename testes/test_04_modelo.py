@@ -22,12 +22,43 @@ class TesteModelo(unittest.TestCase):
         print("\n--- intencoes ---")
         for i in cls.plano.intencoes:
             print(f"{i.indice}: {i.tipo} responder={i.responder} passos={json.dumps(list(i.passos), ensure_ascii=False)}")
+        print(f"--- origem do plano: {cls.plano.origem}; resumo: {cls.plano.resumo} ---")
         print(f"--- chamadas ao LLM: {len(cls.modelo.chamadas)} ---")
         for n, ch in enumerate(cls.modelo.chamadas, 1):
             print(f"#{n} prompt={ch['prompt']!r}\n   saida={ch['saida']!r}")
 
     def test_duas_intencoes_independentes(self):
         self.assertEqual(len(self.plano.intencoes), 2, [i.tipo for i in self.plano.intencoes])
+        self.assertEqual(self.plano.origem, "planejador_llm")
+
+    def test_planejador_recebe_a_frase_inteira_em_uma_chamada(self):
+        chamadas_planejador = [
+            ch for ch in self.modelo.chamadas
+            if "planejador de intenções" in ch["system"].lower()
+        ]
+        self.assertEqual(len(chamadas_planejador), 1)
+        self.assertTrue(chamadas_planejador[0]["prompt"].endswith(f"PEDIDO: {FRASE}"))
+
+    def test_planeja_pedidos_colados_sem_conjuncao_ou_virgula(self):
+        from cromos_alfa.agente.interpretador_entrada import interpretar_entrada
+        frase = "Estou estudando Python pode me mandar um código que faça um print"
+        modelo = c.ModeloGravador()
+        plano = interpretar_entrada(frase, None, modelo)
+        self.assertEqual(plano.origem, "planejador_llm")
+        self.assertEqual(
+            [i.tipo for i in plano.intencoes],
+            ["fato_estado", "conteudo_tecnico"],
+        )
+        self.assertEqual(plano.intencoes[0].passos[0].get("titulo"), "estudo/Python")
+        self.assertTrue(plano.intencoes[1].responder)
+
+    def test_plano_guarda_objetivo_e_dependencia_entre_intencoes(self):
+        from cromos_alfa.agente.interpretador_entrada import interpretar_entrada
+        frase = 'Crie uma nota chamada Teste_CROMOS com o conteúdo "Teste de gravação". Depois leia essa nota.'
+        plano = interpretar_entrada(frase, None, c.ModeloGravador())
+        self.assertEqual(len(plano.intencoes), 2)
+        self.assertTrue(plano.intencoes[0].objetivo)
+        self.assertEqual(plano.intencoes[1].depende_de, (0,))
 
     def test_intencao_salvar_estudo_com_argumentos_extraidos(self):
         salvar = [i for i in self.plano.intencoes if i.passos]
@@ -42,6 +73,7 @@ class TesteModelo(unittest.TestCase):
         codigo = [i for i in self.plano.intencoes if i.responder and not i.passos]
         self.assertEqual(len(codigo), 1)
         self.assertEqual(codigo[0].politica_notas, "nao_salvar")
+        self.assertNotIn("estou estudando", codigo[0].texto.lower())
 
     def test_referencia_essa_nota_aponta_para_a_nota_criada(self):
         from cromos_alfa.agente.interpretador_entrada import interpretar_entrada

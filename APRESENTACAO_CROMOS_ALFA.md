@@ -12,10 +12,16 @@ A arquitetura procura evitar que uma única mensagem seja reduzida a uma única 
 Entrada do usuário
        |
        v
-Intent Engine
-  - segmenta pedidos compostos
-  - classifica cada intenção
-  - extrai dados e permissões
+Planejador semântico (LLM)
+  - recebe a mensagem inteira
+  - identifica objetivos e intenções independentes
+  - propõe operações abstratas e dependências
+        |
+        v
+Intent Engine (validação local)
+  - valida tipos e políticas
+  - extrai dados seguros
+  - restringe ferramentas permitidas
        |
        v
 Laço do agente
@@ -42,7 +48,7 @@ Notas Markdown       Ferramentas / ações
 
 ### Componentes principais
 
-- `cromos_alfa/agente/interpretador_entrada.py`: segmentação e interpretação das mensagens em uma ou mais intenções.
+- `cromos_alfa/agente/interpretador_entrada.py`: solicita e valida o plano semântico da mensagem inteira, converte intenções em operações permitidas e mantém fallback local se o planejador falhar.
 - `data/tipos_entrada.json` e `cromos_alfa/agente/tipos_entrada.py`: catálogo e classificação dos tipos de entrada.
 - `cromos_alfa/agente/laco.py`: execução ordenada das ferramentas autorizadas, registro de resultados e eventos de progresso.
 - `cromos_alfa/agente/protocolo_resposta.py`: contrato padronizado dos eventos e sinal explícito de encerramento.
@@ -54,14 +60,22 @@ Notas Markdown       Ferramentas / ações
 
 ## Correções desta revisão
 
-### 1. Intenções compostas
+### 1. Planejamento semântico da mensagem inteira
 
-A segmentação agora trata a construção “estou estudando C++ então poderia me mandar um código...” como dois pedidos distintos:
+A correção principal é que o planejador agora recebe a mensagem completa em uma única chamada. Ele não depende de conjunções, vírgulas ou regras de segmentação para descobrir os objetivos. O modelo devolve um plano JSON com:
 
-1. `fato_estado`: registrar o estudo em `estudo/C++`.
-2. `conteudo_tecnico`: gerar o código solicitado, sem salvar automaticamente o pedido técnico como parte do título da nota.
+- resumo do que o usuário quer;
+- intenções independentes e o texto correspondente a cada uma;
+- objetivo de cada intenção;
+- indicação de quais intenções exigem resposta;
+- operações abstratas, sem escolher ferramentas;
+- dependências e ordem entre intenções.
 
-Também foram reconhecidas formas imperativas de consulta, como “depois leia essa nota” e “consulte essa nota”. Quando uma nota é criada na mesma mensagem, a referência “essa nota” é resolvida para o título recém-criado.
+Exemplo: “Estou estudando Python pode me mandar um código que faça um print” deve produzir `fato_estado` para registrar `estudo/Python` e `conteudo_tecnico` para gerar o código, mesmo sem conjunção ou vírgula. A política de notas e a lista de ferramentas permitidas são definidas e validadas localmente; o LLM não pode escolher livremente ferramentas.
+
+O segmentador antigo permanece somente como fallback quando o modelo não estiver disponível ou produzir um plano inválido. O laço recebe o mesmo plano que o chat utilizou para decidir o roteamento.
+
+Também foi incluída a apresentação do resumo e dos objetivos do plano na interface de progresso. Referências como “depois leia essa nota” são resolvidas para a nota criada anteriormente no mesmo plano.
 
 ### 2. Protocolo de resposta
 
@@ -69,7 +83,7 @@ O projeto distingue três categorias:
 
 | Categoria | Exemplos | Efeito |
 |---|---|---|
-| `progresso` | `plano_pronto`, `etapa_iniciada`, `preparando_resposta` | Atualiza o indicador de atividade; não encerra o turno. |
+| `progresso` | `plano_pronto` com objetivos, `etapa_iniciada`, `preparando_resposta` | Mostra o plano e atualiza o indicador de atividade; não encerra o turno. |
 | `evento` | `etapa_concluida`, `etapa_falhou` | Informa o resultado de uma ferramenta; não encerra o turno. |
 | `final` | `tipo="final"`, `finalizado=True` | Confirma que `chat_process()` terminou de produzir a resposta. |
 
@@ -81,19 +95,24 @@ O contrato completo está em `guia_eventos_respostas.md`.
 
 A suíte automatizada foi executada neste pacote:
 
-- **TESTE_CHAT:** 5 aprovados; 1 ignorado porque requer o Ollama real.
-- **TESTE_LACO:** 8 aprovados.
+- **TESTE_CHAT:** 6 aprovados; 1 ignorado porque requer o Ollama real.
+- **TESTE_LACO:** 9 aprovados.
 - **TESTE_FERRAMENTAS:** 6 aprovados.
-- **TESTE_MODELO:** 6 aprovados.
+- **TESTE_MODELO:** 9 aprovados.
 
-**Total: 26 testes encontrados, 25 aprovados, 1 ignorado e nenhuma falha.**
+**Total: 31 testes encontrados, 30 aprovados, 1 ignorado e nenhuma falha.**
 
 Também foram validados:
 
 - compilação sintática dos módulos Python;
 - estrutura JSON de `data/tipos_entrada.json`;
 - fluxo de salvar uma nota e consultar exatamente essa nota;
+- planejador recebendo a mensagem completa em uma chamada;
+- identificação de dois pedidos colados, sem conjunção ou vírgula;
 - preservação da intenção técnica após registrar o estudo;
+- registro de objetivos e dependências entre intenções;
+- bloqueio de uma etapa dependente quando a operação pré-requisito falha;
+- exibição do plano na interface Rich antes das operações.
 - sinal `final` que encerra o indicador sem duplicar a resposta.
 
 O teste que usa o modelo real foi ignorado nesta execução. Portanto, os testes confirmam a interpretação, o laço e as ferramentas com o modelo simulado, mas não certificam a qualidade do código produzido pelo Ollama real.

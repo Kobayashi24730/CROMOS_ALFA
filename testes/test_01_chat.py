@@ -59,6 +59,28 @@ class TesteChat(unittest.TestCase):
             self.assertTrue(progresso.finalizado)
             self.assertFalse(progresso._ativo)
 
+    def test_modulo_resposta_mostra_o_plano_antes_das_operacoes(self):
+        from io import StringIO
+        from rich.console import Console
+        from modules.resposta import ProgressoResposta
+
+        buffer = StringIO()
+        console_teste = Console(file=buffer, force_terminal=False, width=100)
+        with ProgressoResposta(console=console_teste) as progresso:
+            progresso.processar_evento({
+                "tipo": "plano_pronto",
+                "mensagem": "Registrar estudo e fornecer código.",
+                "origem_plano": "planejador_llm",
+                "intencoes": [
+                    {"indice": 0, "tipo": "fato_estado", "objetivo": "Registrar estudo", "operacoes": ["Salvar estudo/Python"]},
+                    {"indice": 1, "tipo": "conteudo_tecnico", "objetivo": "Gerar exemplo em Python", "operacoes": []},
+                ],
+            })
+        exibido = buffer.getvalue()
+        self.assertIn("Plano do CROMOS", exibido)
+        self.assertIn("Registrar estudo", exibido)
+        self.assertIn("Gerar exemplo em Python", exibido)
+
     def test_modulo_resposta_exibe_etapa_sem_encerrar_a_sessao(self):
         from io import StringIO
         from rich.console import Console

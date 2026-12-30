@@ -28,7 +28,7 @@ class ProgressoResposta:
     Eventos aceitos:
       - plano_pronto / pensando: o pedido está sendo interpretado ou respondido;
       - etapa_iniciada: uma ferramenta/etapa começou;
-      - etapa_concluida / etapa_falhou: uma operação terminou;
+      - etapa_concluida / etapa_falhou / etapa_pulada: resultado de uma operação;
       - preparando_resposta: o agente está compondo a resposta final;
       - final + finalizado=True: chat_process terminou de produzir a resposta.
 
@@ -94,12 +94,39 @@ class ProgressoResposta:
         elif tipo == "etapa_falhou":
             self.console.print(Text("! ", style="yellow") + Text(mensagem or "A etapa não foi concluída."))
             self.status.update(Text("Ajustando a execução...", style="dim"))
+        elif tipo == "etapa_pulada":
+            self.console.print(Text("↷ ", style="yellow") + Text(mensagem or "Etapa ignorada por dependência."))
+            self.status.update(Text("Reorganizando as próximas etapas...", style="dim"))
         elif tipo == "etapa_iniciada":
             self.status.update(Text("⏳ " + (mensagem or "Executando etapa...")))
         elif tipo == "preparando_resposta":
             self.status.update(Text("✍️ Preparando a resposta final..."))
         elif tipo == "plano_pronto":
             self.status.update(Text("🧭 " + (mensagem or "Plano de execução preparado...")))
+            intencoes = evento.get("intencoes")
+            if isinstance(intencoes, list) and intencoes:
+                linhas = []
+                for item in intencoes[:8]:
+                    if not isinstance(item, dict):
+                        continue
+                    objetivo = str(item.get("objetivo") or item.get("tipo") or "Objetivo")
+                    indice = item.get("indice")
+                    try:
+                        numero = int(indice) + 1 if indice is not None else len(linhas) + 1
+                    except (TypeError, ValueError):
+                        numero = len(linhas) + 1
+                    linhas.append(Text(f"{numero}. ", style="cyan") + Text(objetivo))
+                    operacoes = item.get("operacoes")
+                    if isinstance(operacoes, list):
+                        for operacao in operacoes[:8]:
+                            linhas.append(Text("   ↳ ", style="dim") + Text(str(operacao)))
+                if linhas:
+                    self.console.print(Panel.fit(
+                        Text.assemble(*[parte for linha in linhas for parte in (linha, Text("\n"))]),
+                        title="Plano do CROMOS",
+                        border_style="cyan",
+                        padding=(0, 1),
+                    ))
         elif tipo == "pensando":
             self.status.update(Text("🧠 " + (mensagem or "Processando...")))
 

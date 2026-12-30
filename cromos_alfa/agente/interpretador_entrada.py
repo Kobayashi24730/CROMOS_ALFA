@@ -499,6 +499,8 @@ class IntencaoInterpretada:
     ferramentas_permitidas: tuple[str, ...]
     passos: tuple[dict[str, Any], ...] = ()
     responder: bool = False
+    objetivo: str = ""
+    depende_de: tuple[int, ...] = ()
 
 
 @dataclass
@@ -506,6 +508,8 @@ class PlanoInterpretado:
     """Contrato único entre interpretação e módulos executores."""
     texto_original: str
     intencoes: list[IntencaoInterpretada] = field(default_factory=list)
+    resumo: str = ""
+    origem: str = "heuristica_fallback"
 
     @property
     def tipos_entrada(self) -> list[str]:
@@ -533,11 +537,10 @@ class PlanoInterpretado:
 
     @property
     def deve_usar_agente(self) -> bool:
-        tipos_com_operacao = {
-            "fato_estado", "lembrete_tarefa", "preferencia_gosto",
-            "correcao_estado", "consulta_memoria", "acao_externa", "pedido_nota",
-        }
-        return self.tem_passos or any(i.tipo in tipos_com_operacao for i in self.intencoes)
+        # O roteamento depende do plano executável, não apenas do rótulo do tipo.
+        # Se o planejador não identificou nenhuma operação, o chat responde
+        # normalmente em vez de iniciar um laço vazio e encerrar sem texto.
+        return self.tem_passos
 
     def passos_para_execucao(self) -> list[dict[str, Any]]:
         fila: list[dict[str, Any]] = []
@@ -549,6 +552,8 @@ class PlanoInterpretado:
                 "politica_notas": intencao.politica_notas,
                 "ferramentas_permitidas": list(intencao.ferramentas_permitidas),
                 "responder": intencao.responder,
+                "objetivo": intencao.objetivo,
+                "depende_de": list(intencao.depende_de),
             }
             for passo in intencao.passos:
                 fila.append({**dict(passo), "__meta_intencao": meta})
@@ -614,31 +619,170 @@ def _segmentar_mensagem(texto: str) -> list[str]:
     return partes or [bruto]
 
 
+def _extrair_json_resposta(texto: str) -> dict[str, Any]:
+    bruto = (texto or "").strip()
+    bruto = re.sub(r"^```(?:json)?\s*|\s*```$", "", bruto, flags=re.IGNORECASE | re.DOTALL).strip()
+    match = re.search(r"\{.*\}", bruto, flags=re.DOTALL)
+    if not match:
+        return {}
+    try:
+        dados = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return {}
+    return dados if isinstance(dados, dict) else {}
+
+
+def _extrair_plano_global_llm(
+    texto: str,
+    contexto_recente: Optional[list[dict[str, Any]]],
+    gerar_texto: Optional[Callable[[str, str], str]],
+) -> dict[str, Any] | None:
+    """Pede ao modelo um plano semântico da mensagem inteira, em uma chamada."""
+    if gerar_texto is None or not (texto or "").strip():
+        return None
+    from cromos_alfa.agente.mensagens_agente import SYSTEM_PLANEJADOR, montar_prompt_planejamento
+    prompt = montar_prompt_planejamento(texto, contexto_recente)
+    try:
+        dados = _extrair_json_resposta(gerar_texto(SYSTEM_PLANEJADOR, prompt))
+    except Exception:
+        return None
+    intencoes = dados.get("intencoes")
+    if not isinstance(intencoes, list) or not intencoes:
+        return None
+    if len(intencoes) > 8 or any(not isinstance(item, dict) for item in intencoes):
+        return None
+    return dados
+
+
 def _extrair_passos_llm(
     texto: str,
     contexto_recente: Optional[list[dict[str, Any]]],
     gerar_texto: Optional[Callable[[str, str], str]],
 ) -> list[dict[str, Any]]:
-    """Usa o planejador apenas para intenções que precisam de interpretação livre."""
+    """Planeja passos abstratos de uma intenção somente no fallback local."""
     if gerar_texto is None:
         return []
-    from cromos_alfa.agente.mensagens_agente import SYSTEM_PLANEJADOR, montar_prompt_planejamento
+    from cromos_alfa.agente.mensagens_agente import SYSTEM_PLANEJADOR_PASSOS, montar_prompt_planejamento
     prompt = montar_prompt_planejamento(texto, contexto_recente)
     try:
-        resposta = gerar_texto(SYSTEM_PLANEJADOR, prompt)
+        dados = _extrair_json_resposta(gerar_texto(SYSTEM_PLANEJADOR_PASSOS, prompt))
     except Exception:
         return []
-    bruto = (resposta or "").strip()
-    bruto = re.sub(r"^```(?:json)?\s*|\s*```$", "", bruto, flags=re.IGNORECASE | re.DOTALL).strip()
-    match = re.search(r"\{.*\}", bruto, flags=re.DOTALL)
-    if not match:
+    passos = dados.get("passos")
+    return [p for p in passos if isinstance(p, dict)][:3] if isinstance(passos, list) else []
+
+
+def _normalizar_passos_abstratos(valor: Any) -> list[dict[str, Any]]:
+    """Aceita apenas descrições/argumentos de plano; nunca aceita ferramenta do LLM."""
+    if not isinstance(valor, list):
         return []
-    try:
-        dados = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return []
-    passos = dados.get("passos") if isinstance(dados, dict) else None
-    return [p for p in passos if isinstance(p, dict)] if isinstance(passos, list) else []
+    permitidos = {"descricao", "intencao", "acao", "termo", "titulo", "conteudo", "modo", "query", "busca", "anexar"}
+    resultado: list[dict[str, Any]] = []
+    for item in valor[:8]:
+        if not isinstance(item, dict):
+            continue
+        passo = {k: v for k, v in item.items() if k in permitidos and isinstance(v, (str, int, float, bool))}
+        if any(str(passo.get(k) or "").strip() for k in ("descricao", "intencao", "acao")):
+            resultado.append(passo)
+    return resultado
+
+
+def _construir_plano_global(
+    texto_original: str,
+    dados: dict[str, Any],
+    contexto_recente: Optional[list[dict[str, Any]]],
+    gerar_texto: Optional[Callable[[str, str], str]],
+    tipos: list[Any],
+) -> PlanoInterpretado | None:
+    """Valida o plano semântico e transforma objetivos em passos executáveis."""
+    tipos_por_chave = {t.chave: t for t in tipos}
+    chaves_validas = set(tipos_por_chave) | {"conversa", "pedido_nota"}
+    intencoes_brutas = dados.get("intencoes")
+    if not isinstance(intencoes_brutas, list) or not intencoes_brutas:
+        return None
+
+    intencoes: list[IntencaoInterpretada] = []
+    ultima_nota_referida = ""
+    for indice, item in enumerate(intencoes_brutas[:8]):
+        if not isinstance(item, dict):
+            return None
+        chave = str(item.get("tipo") or "").strip().lower()
+        segmento = str(item.get("texto") or "").strip()
+        if chave not in chaves_validas or not segmento:
+            return None
+
+        tipo = tipos_por_chave.get(chave)
+        objetivo = str(item.get("objetivo") or "").strip()
+        raw_passos = _normalizar_passos_abstratos(item.get("passos"))
+        responder_modelo = item.get("responder")
+        responder = responder_modelo if isinstance(responder_modelo, bool) else chave in {
+            "conteudo_tecnico", "conversa", "consulta_memoria"
+        }
+
+        if chave == "conversa":
+            passos: list[dict[str, Any]] = []
+            politica = "nao_aplicavel"
+            ferramentas: tuple[str, ...] = ()
+            responder = True
+        elif chave == "pedido_nota":
+            politica = "pedido_explicito"
+            ferramentas = ("ler_nota", "salvar_nota", "editar_nota")
+            nota_explicita = _extrair_nota_explicita(segmento)
+            passos = [nota_explicita] if nota_explicita else raw_passos
+            if not passos:
+                passos = _extrair_passos_llm(segmento, contexto_recente, gerar_texto)
+        elif chave == "acao_externa":
+            politica = tipo.politica_notas if tipo else "nao_salvar"
+            ferramentas = ("executar_acao",)
+            passos = raw_passos or _extrair_passos_llm(segmento, contexto_recente, gerar_texto)
+        elif chave == "conteudo_tecnico":
+            politica = tipo.politica_notas if tipo else "nao_salvar"
+            ferramentas = ()
+            passos = []
+            responder = True
+        else:
+            politica = tipo.politica_notas
+            ferramentas = tuple(tipo.ferramentas_sugeridas)
+            deterministico = _plano_deterministico_por_tipo(tipo, segmento, contexto_recente)
+            passos = list(deterministico) if deterministico is not None else raw_passos
+            if chave == "consulta_memoria" and ultima_nota_referida:
+                normal_segmento = _normalizar_comando_lembrete(segmento)
+                if any(frase in normal_segmento for frase in ("essa nota", "esta nota", "a nota criada")):
+                    passos = [{**dict(p), "titulo": ultima_nota_referida} for p in passos]
+            if chave == "consulta_memoria":
+                responder = True
+
+        for passo in passos:
+            ferramenta_passo = str(passo.get("ferramenta") or "")
+            titulo_passo = str(passo.get("titulo") or "").strip()
+            if ferramenta_passo in {"salvar_nota", "editar_nota"} and titulo_passo:
+                ultima_nota_referida = titulo_passo
+
+        dependencias_raw = item.get("depende_de", [])
+        dependencias: list[int] = []
+        if isinstance(dependencias_raw, list):
+            for dep in dependencias_raw:
+                if isinstance(dep, int) and 0 <= dep < indice and dep not in dependencias:
+                    dependencias.append(dep)
+
+        intencoes.append(IntencaoInterpretada(
+            indice=indice,
+            tipo=chave,
+            texto=segmento,
+            politica_notas=politica,
+            ferramentas_permitidas=ferramentas,
+            passos=tuple(passos),
+            responder=responder,
+            objetivo=objetivo,
+            depende_de=tuple(dependencias),
+        ))
+
+    return PlanoInterpretado(
+        texto_original=texto_original,
+        intencoes=intencoes,
+        resumo=str(dados.get("resumo") or "").strip(),
+        origem="planejador_llm",
+    )
 
 
 def _eh_fragmento_cortesia(texto: str) -> bool:
@@ -657,13 +801,28 @@ def interpretar_entrada(
     contexto_recente: Optional[list[dict[str, Any]]] = None,
     gerar_texto: Optional[Callable[[str, str], str]] = None,
 ) -> PlanoInterpretado:
-    """Único ponto que classifica a mensagem e determina todas as operações.
+    """Planeja a mensagem inteira e entrega um único plano ao laço.
 
-    Os executores recebem apenas passos concretos/abstratos acompanhados das
-    permissões da intenção. Nenhum consumidor deve classificar novamente o texto.
+    Caminho principal: uma chamada ao planejador semântico recebe a frase
+    completa e devolve intenções, objetivos, respostas esperadas e operações.
+    O classificador/segmentador determinístico fica apenas como fallback quando
+    não há modelo ou quando a resposta do planejador é inválida.
     """
-    intencoes: list[IntencaoInterpretada] = []
     tipos = carregar_tipos_padrao()
+    dados_plano = _extrair_plano_global_llm(texto, contexto_recente, gerar_texto)
+    if dados_plano is not None:
+        plano_global = _construir_plano_global(
+            texto_original=texto,
+            dados=dados_plano,
+            contexto_recente=contexto_recente,
+            gerar_texto=gerar_texto,
+            tipos=tipos,
+        )
+        if plano_global is not None:
+            return plano_global
+
+    # Fallback compatível com instalações sem Ollama ou com retorno inválido.
+    intencoes: list[IntencaoInterpretada] = []
     segmentos = _segmentar_mensagem(texto)
     segmentos_substantivos = [s for s in segmentos if not _eh_fragmento_cortesia(s)]
     if segmentos_substantivos:
@@ -685,33 +844,25 @@ def interpretar_entrada(
                 if ferramenta_passo in {"salvar_nota", "editar_nota"} and titulo_passo:
                     ultima_nota_referida = titulo_passo
             intencoes.append(IntencaoInterpretada(
-                indice=indice,
-                tipo="pedido_nota",
-                texto=segmento,
+                indice=indice, tipo="pedido_nota", texto=segmento,
                 politica_notas="pedido_explicito",
                 ferramentas_permitidas=("ler_nota", "salvar_nota", "editar_nota"),
-                passos=tuple(passos),
-                responder=False,
+                passos=tuple(passos), responder=False,
+                objetivo="Executar o pedido explícito de nota",
             ))
             continue
 
         if tipo is None:
             intencoes.append(IntencaoInterpretada(
-                indice=indice,
-                tipo="conversa",
-                texto=segmento,
-                politica_notas="nao_aplicavel",
-                ferramentas_permitidas=(),
-                passos=(),
-                responder=True,
+                indice=indice, tipo="conversa", texto=segmento,
+                politica_notas="nao_aplicavel", ferramentas_permitidas=(),
+                passos=(), responder=True, objetivo="Responder à conversa",
             ))
             continue
 
         chave = tipo.chave
         ferramentas = tuple(tipo.ferramentas_sugeridas)
         if chave == "conteudo_tecnico":
-            # Conteúdo técnico é uma solicitação de resposta, não uma operação
-            # automática de gravação. O conhecimento já classificado fica separado.
             passos = []
             responder = True
         elif chave == "acao_externa":
@@ -724,16 +875,9 @@ def interpretar_entrada(
             if chave == "consulta_memoria" and ultima_nota_referida:
                 normal_segmento = _normalizar_comando_lembrete(segmento)
                 if any(frase in normal_segmento for frase in ("essa nota", "esta nota", "a nota criada")):
-                    passos = [
-                        {**dict(p), "titulo": ultima_nota_referida}
-                        for p in passos
-                    ]
-            # Uma consulta isolada é respondida diretamente pelo resultado da nota;
-            # se vier junto de outra intenção, o Intent Engine pedirá composição final.
+                    passos = [{**dict(p), "titulo": ultima_nota_referida} for p in passos]
             responder = chave == "consulta_memoria"
 
-        # Registra a última nota criada/atualizada para resolver referências
-        # anafóricas em intenções seguintes, como "depois consulte essa nota".
         for passo in passos:
             ferramenta_passo = str(passo.get("ferramenta") or "")
             titulo_passo = str(passo.get("titulo") or "").strip()
@@ -741,13 +885,16 @@ def interpretar_entrada(
                 ultima_nota_referida = titulo_passo
 
         intencoes.append(IntencaoInterpretada(
-            indice=indice,
-            tipo=chave,
-            texto=segmento,
+            indice=indice, tipo=chave, texto=segmento,
             politica_notas=tipo.politica_notas,
             ferramentas_permitidas=ferramentas,
-            passos=tuple(passos),
-            responder=responder,
+            passos=tuple(passos), responder=responder,
+            objetivo=f"Processar intenção do tipo {chave}",
         ))
 
-    return PlanoInterpretado(texto_original=texto, intencoes=intencoes)
+    return PlanoInterpretado(
+        texto_original=texto, intencoes=intencoes,
+        resumo="Plano de contingência por regras locais.",
+        origem="heuristica_fallback",
+    )
+

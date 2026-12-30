@@ -14,6 +14,7 @@ TipoEventoResposta = Literal[
     "etapa_iniciada",
     "etapa_concluida",
     "etapa_falhou",
+    "etapa_pulada",
     "preparando_resposta",
     "final",
 ]
@@ -30,7 +31,7 @@ class EventoResposta:
     def para_dict(self) -> dict[str, Any]:
         """Serializa o evento para o callback legado baseado em dicionários."""
         categoria = "final" if self.tipo == "final" else (
-            "evento" if self.tipo in {"etapa_concluida", "etapa_falhou"} else "progresso"
+            "evento" if self.tipo in {"etapa_concluida", "etapa_falhou", "etapa_pulada"} else "progresso"
         )
         return {
             "tipo": self.tipo,
@@ -70,7 +71,7 @@ def normalizar_evento_resposta(evento: dict[str, Any]) -> dict[str, Any]:
 
     resultado.setdefault(
         "categoria",
-        "evento" if tipo in {"etapa_concluida", "etapa_falhou"} else "progresso",
+        "evento" if tipo in {"etapa_concluida", "etapa_falhou", "etapa_pulada"} else "progresso",
     )
     resultado["finalizado"] = False
     if "ok" not in resultado and "sucesso" in resultado:

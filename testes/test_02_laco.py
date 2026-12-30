@@ -53,6 +53,61 @@ class TesteLaco(unittest.TestCase):
         self.assertFalse(self.out.abortado_por_erro)
         self.assertTrue(all(r.get("ok") for _, _, r in self.chamadas))
 
+    def test_nao_executa_intencao_dependente_quando_pre_requisito_falha(self):
+        from cromos_alfa.agente.interpretador_entrada import IntencaoInterpretada, PlanoInterpretado
+        from cromos_alfa.agente.laco import rodar_laco_agente
+
+        with c.pasta_temp() as td:
+            reg = c.registro_de_teste(Path(td))
+            chamadas = []
+            original = reg.executar
+
+            def executar_com_falha(nome, args, entrada_usuario, confirmar=None, requer_confirmacao_override=None):
+                chamadas.append(nome)
+                if nome == "salvar_nota":
+                    return {"ok": False, "texto": "Falha simulada ao salvar."}
+                return original(
+                    nome, args, entrada_usuario,
+                    confirmar=confirmar,
+                    requer_confirmacao_override=requer_confirmacao_override,
+                )
+
+            reg.executar = executar_com_falha
+            plano = PlanoInterpretado(
+                texto_original="Salve e depois leia essa nota.",
+                intencoes=[
+                    IntencaoInterpretada(
+                        indice=0, tipo="pedido_nota", texto="salvar a nota estudo/Python",
+                        politica_notas="pedido_explicito", ferramentas_permitidas=("salvar_nota",),
+                        passos=({"ferramenta": "salvar_nota", "titulo": "estudo/Python", "conteudo": "Guilherme estuda Python."},),
+                        responder=False, objetivo="Salvar a nota",
+                    ),
+                    IntencaoInterpretada(
+                        indice=1, tipo="consulta_memoria", texto="ler a nota criada",
+                        politica_notas="somente_leitura", ferramentas_permitidas=("ler_nota",),
+                        passos=({"ferramenta": "ler_nota", "titulo": "estudo/Python"},),
+                        responder=True, objetivo="Consultar a mesma nota", depende_de=(0,),
+                    ),
+                ],
+                origem="teste",
+            )
+            eventos = []
+            modelo = c.ModeloGravador()
+            saida = rodar_laco_agente(
+                entrada_usuario=plano.texto_original,
+                registro=reg,
+                gerar_texto=modelo,
+                plano_interpretado=plano,
+                on_progresso=eventos.append,
+                delegar_conversa=False,
+            )
+
+        self.assertEqual(chamadas, ["salvar_nota"])
+        self.assertIn("etapa_pulada", [e.get("tipo") for e in eventos])
+        evento_pulado = next(e for e in eventos if e.get("tipo") == "etapa_pulada")
+        self.assertIn("não foi concluída", evento_pulado.get("mensagem", ""))
+        self.assertEqual(saida.replans, 1)
+
     def test_eventos_de_progresso_nao_substituem_a_resposta_final(self):
         eventos = []
         with c.pasta_temp() as td:
@@ -60,6 +115,12 @@ class TesteLaco(unittest.TestCase):
 
         tipos = [e.get("tipo") for e in eventos]
         self.assertIn("plano_pronto", tipos)
+        evento_plano = next(e for e in eventos if e.get("tipo") == "plano_pronto")
+        self.assertEqual(evento_plano.get("origem_plano"), "planejador_llm")
+        self.assertEqual(
+            [i.get("tipo") for i in evento_plano.get("intencoes", [])],
+            ["fato_estado", "consulta_memoria"],
+        )
         self.assertIn("etapa_iniciada", tipos)
         self.assertIn("etapa_concluida", tipos)
         self.assertEqual(tipos[-1], "preparando_resposta")

@@ -448,16 +448,55 @@ def rodar_laco_agente(
         contexto_recente=contexto_recente,
         gerar_texto=gerar_texto,
     )
-    _emitir_progresso(
-        on_progresso,
-        {"tipo": "plano_pronto", "mensagem": "Solicitação interpretada; organizando as etapas."},
-    )
     tipo_chave = interpretacao.tipo_entrada
     tipos_chave = interpretacao.tipos_entrada
-    limite_passos = max(max_rodadas, len(interpretacao.intencoes))
+    intencoes_planejadas = [
+        {
+            "indice": item.indice,
+            "tipo": item.tipo,
+            "objetivo": item.objetivo or item.texto,
+            "responder": item.responder,
+            "depende_de": list(item.depende_de),
+            "operacoes": [
+                str(p.get("descricao") or p.get("intencao") or p.get("acao") or "Operação planejada")
+                for p in item.passos
+            ],
+        }
+        for item in interpretacao.intencoes
+    ]
+    resumo_plano = str(getattr(interpretacao, "resumo", "") or "").strip()
+    total_operacoes = sum(len(item.passos) for item in interpretacao.intencoes)
+    mensagem_plano = resumo_plano or (
+        f"Plano definido: {len(intencoes_planejadas)} intenção(ões) e "
+        f"{total_operacoes} operação(ões)."
+    )
+    _emitir_progresso(
+        on_progresso,
+        {
+            "tipo": "plano_pronto",
+            "mensagem": mensagem_plano,
+            "origem_plano": getattr(interpretacao, "origem", "desconhecida"),
+            "total_intencoes": len(intencoes_planejadas),
+            "total_operacoes": total_operacoes,
+            "intencoes": intencoes_planejadas,
+        },
+    )
+    # O limite considera a quantidade real de operações planejadas, não apenas
+    # a quantidade de intenções. Uma frase pode exigir várias ações ordenadas.
+    limite_passos = min(
+        64,
+        max(max_rodadas, sum(len(item.passos) for item in interpretacao.intencoes)),
+    )
     plano = interpretacao.passos_para_execucao()[:limite_passos]
     intencoes_resposta = [
-        {"tipo": item.tipo, "texto": item.texto, "responder": item.responder}
+        {
+            "indice": item.indice,
+            "tipo": item.tipo,
+            "texto": item.texto,
+            "objetivo": item.objetivo,
+            "responder": item.responder,
+            "depende_de": list(item.depende_de),
+        }
         for item in interpretacao.intencoes
     ]
 
@@ -478,6 +517,12 @@ def rodar_laco_agente(
     selecoes = 0
     fila: list[dict[str, Any]] = list(plano)
     rodada = 0
+    # Intenções sem operações já estão satisfeitas do ponto de vista da execução.
+    # As demais só ficam concluídas quando todos os seus passos terminam com sucesso.
+    status_intencoes: dict[int, str] = {
+        item.indice: ("concluida" if not item.passos else "pendente")
+        for item in interpretacao.intencoes
+    }
 
     meta_referencia: dict[str, Any] = {}
     while fila:
@@ -490,6 +535,28 @@ def rodar_laco_agente(
         permitidas_lista = meta_referencia.get("ferramentas_permitidas")
         permitidas = set(permitidas_lista) if isinstance(permitidas_lista, (list, tuple, set)) else None
         passo_abstrato = envelope
+        indice_intencao = meta_referencia.get("indice")
+        dependencias = meta_referencia.get("depende_de", [])
+        dependencias = [d for d in dependencias if isinstance(d, int)] if isinstance(dependencias, list) else []
+        bloqueadas = [d for d in dependencias if status_intencoes.get(d) != "concluida"]
+        if bloqueadas:
+            motivo = (
+                "Etapa ignorada porque depende de uma intenção que não foi concluída "
+                f"(índice(s): {', '.join(str(d + 1) for d in bloqueadas)})."
+            )
+            if isinstance(indice_intencao, int):
+                status_intencoes[indice_intencao] = "bloqueada"
+            contexto_modelo.append({
+                "intencao": indice_intencao,
+                "ok": False,
+                "ignorada": True,
+                "texto": motivo,
+            })
+            _emitir_progresso(on_progresso, {
+                "tipo": "etapa_pulada", "mensagem": motivo,
+                "intencao": indice_intencao, "depende_de": bloqueadas,
+            })
+            continue
 
         # O passo concreto continua sujeito à política definida pelo Intent Engine.
         passo = passo_abstrato
@@ -499,6 +566,8 @@ def rodar_laco_agente(
                 tipo_chave=tipo_passo,
                 ferramentas_permitidas=permitidas,
             ):
+                if isinstance(indice_intencao, int):
+                    status_intencoes[indice_intencao] = "falhou"
                 continue
         else:
             concreto, candidatas = _selecionar_ferramenta(
@@ -507,6 +576,8 @@ def rodar_laco_agente(
             )
             if concreto is None:
                 # O interpretador já decidiu a intenção; sem candidata, não inventamos outra operação.
+                if isinstance(indice_intencao, int):
+                    status_intencoes[indice_intencao] = "falhou"
                 continue
             selecoes += 1
             passo = concreto
@@ -621,6 +692,13 @@ def rodar_laco_agente(
 
         if ok:
             erros_seguidos = 0
+            if isinstance(indice_intencao, int) and not any(
+                isinstance(item, dict)
+                and isinstance(item.get("__meta_intencao"), dict)
+                and item["__meta_intencao"].get("indice") == indice_intencao
+                for item in fila
+            ):
+                status_intencoes[indice_intencao] = "concluida"
         else:
             erros_seguidos += 1
             # Se o turno ja teve sucesso, a falha e de passo complementar
@@ -631,6 +709,8 @@ def rodar_laco_agente(
             )
             if ja_houve_sucesso:
                 contexto_modelo.pop()
+                if isinstance(indice_intencao, int):
+                    status_intencoes[indice_intencao] = "falhou"
                 if erros_seguidos >= max_erros_seguidos:
                     abortado_por_erro = True
                 break
@@ -676,6 +756,8 @@ def rodar_laco_agente(
                     ]
                     fila = novos_envelopados + fila
                     continue
+            if isinstance(indice_intencao, int):
+                status_intencoes[indice_intencao] = "falhou"
             if erros_seguidos >= max_erros_seguidos:
                 abortado_por_erro = True
                 break

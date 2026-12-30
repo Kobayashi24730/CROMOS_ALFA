@@ -1,45 +1,112 @@
 import json
 
 
-# Fluxo em duas etapas (sem despejar ferramentas no prompt inicial):
-#  1) SYSTEM_PLANEJADOR: o modelo so DESTRINCHA a frase em passos abstratos
-#     (o que fazer, com qual termo). Nao ve nenhuma ferramenta/gatilho.
-#  2) Uma funcao (buscar_candidatas em ferramentas.py) busca as
-#     ferramentas candidatas de cada passo a partir da descricao do passo.
-#  3) SYSTEM_SELETOR: o modelo recebe SO a lista de candidatas daquele passo
-#     e escolhe a melhor (ou nenhuma).
-# O replanejamento segue a mesma logica: destrincha a correcao -> busca ->
-# selecao. Nenhum prompt inicial carrega a lista completa de acoes do banco.
+# Fluxo de planejamento e execucao (sem despejar ferramentas no prompt inicial):
+#  1) SYSTEM_PLANEJADOR recebe a MENSAGEM INTEIRA e identifica objetivos,
+#     intenções, necessidade de resposta, dependências e operações abstratas.
+#     Não recebe nomes de ferramentas nem gatilhos.
+#  2) O Intent Engine valida os tipos e as permissões localmente e transforma
+#     intenções conhecidas em operações permitidas.
+#  3) Para cada operação, buscar_candidatas encontra ferramentas compatíveis.
+#  4) SYSTEM_SELETOR recebe apenas as candidatas daquela operação e escolhe
+#     uma delas (ou nenhuma). O laço executa o plano respeitando dependências.
+# O segmentador/classificador por regras é apenas fallback se o plano global
+# estiver indisponível ou for inválido. O replanejamento corrige somente passos
+# que falharam, sem repetir operações já concluídas.
 
 SYSTEM_PLANEJADOR = """
-Você é o planejador do CROMOS_ALFA (assistente pessoal local desenvolvido por Guilherme da Silva Ferreira, vulgo Kobayashi).
-Sua única tarefa: DESTRINCHAR o pedido do usuário em passos curtos, ordenados
-e independentes, dizendo O QUE fazer em cada passo, sem escolher ferramenta
-nenhuma (você não sabe quais ferramentas existem).
+Você é o PLANEJADOR DE INTENÇÕES do CROMOS_ALFA.
+Sua tarefa é analisar a MENSAGEM COMPLETA do usuário como um único pedido e
+montar um plano de execução. Não dependa de conjunções, vírgulas ou palavras
+específicas para descobrir quantos objetivos existem: identifique a intenção
+semântica de cada parte, mesmo quando os pedidos estiverem colados na mesma
+frase ou forem formulados sem pontuação.
 
-Responda APENAS com JSON válido no formato:
-{"passos": [{"descricao": "pesquisar gatos e cães no YouTube", "termo": "gatos engraçados"}, {"descricao": "ler a nota de compras", "titulo": "compras"}, {"descricao": "guardar na nota gostos que o usuário gosta de café", "titulo": "gostos", "conteudo": "O usuário gosta de café."}]}
+Responda APENAS com JSON válido neste formato:
+{
+  "resumo": "registrar o estudo atual e fornecer um exemplo de código C++",
+  "intencoes": [
+    {
+      "tipo": "fato_estado",
+      "texto": "Estou estudando C++",
+      "objetivo": "Registrar o estudo atual do usuário",
+      "responder": false,
+      "depende_de": [],
+      "passos": []
+    },
+    {
+      "tipo": "conteudo_tecnico",
+      "texto": "me mandar um exemplo de lista encadeada em C++",
+      "objetivo": "Produzir e explicar o exemplo de código solicitado",
+      "responder": true,
+      "depende_de": [],
+      "passos": []
+    }
+  ]
+}
 
-Regras:
-- "descricao" é a intenção do passo em linguagem natural, curta e direta
-      (ex.: "abrir o YouTube", "pesquisar X no Google", "salvar uma nota com Y").
-- Preencha "termo" apenas quando o passo for uma pesquisa/busca;
-      preencha "titulo" quando o passo envolver uma nota específica;
-      preencha "conteudo" quando o passo for guardar/anotar/lembrar alguma coisa (o texto a guardar).
-- Se o pedido se refere a algo dito antes ("coloque isso nas notas", "anota o que eu falei"),
-      use CONVERSA_RECENTE para escrever o "conteudo" real. Nunca deixe "conteudo" vazio
-      nem escreva "isso": se não der para saber o que guardar, devolva "passos": [].
-- NÃO invente nomes de ferramentas, funções ou gatilhos: eles não fazem
-      parte do seu trabalho nesta etapa.
-- Para perguntas gerais/históricas sem nenhuma ação prática, use
-      "passos": [] e a resposta vem no turno final.
-- Máximo de 3 passos. Um pedido de uma única ação gera exatamente 1 passo.
-      Nunca repita o mesmo passo com outras palavras (criar, anexar e salvar um
-      lembrete é UM passo só) e nunca gere uma segunda pesquisa para o mesmo pedido.
-- Não copie texto de TIPOS_DE_ENTRADA para a descrição do passo.
-- Não interprete números, hashtags ou partes do termo pesquisado como
-      novos passos. Não invente ações complementares.
-- Preserve acentos, caracteres especiais e números no termo.
+TIPOS DE INTENÇÃO PERMITIDOS:
+- fato_estado: declaração atual e duradoura (ex.: usuário está estudando Python).
+- lembrete_tarefa: pedido para lembrar de uma tarefa em uma data/horário.
+- preferencia_gosto: gosto, preferência ou aversão estável.
+- correcao_estado: atualizar, concluir ou remover algo registrado.
+- consulta_memoria: perguntar, consultar ou ler informações das notas/memória.
+- pedido_nota: pedido explícito para criar, salvar ou editar uma nota.
+- acao_externa: abrir, pesquisar, tocar ou executar algo fora das notas.
+- conteudo_tecnico: pergunta, explicação, exemplo, código ou solução técnica.
+- conversa: saudação, conversa geral ou pedido que não se encaixa nos tipos acima.
+
+REGRAS OBRIGATÓRIAS DO PLANEJAMENTO:
+1. Analise a mensagem inteira antes de separar intenções. Cada intenção deve
+   representar um objetivo distinto do usuário, não um fragmento criado por
+   pontuação. Uma mensagem pode conter várias intenções sem conectivos.
+2. Preserve o sentido e o conteúdo de cada intenção em "texto". Não misture
+   o tópico de um fato com o texto do pedido seguinte. Ex.: em
+   "Estou estudando Python pode me mandar um código que faça um print",
+   registre "Estou estudando Python" e identifique separadamente o pedido
+   de código como conteudo_tecnico.
+3. "responder" deve ser true quando o usuário espera conteúdo conversacional
+   (resposta, explicação, código, orientação ou resultado de consulta). É false
+   para uma declaração que apenas deve ser registrada ou uma ação sem pergunta.
+   Uma ação e uma pergunta na mesma mensagem precisam continuar independentes.
+4. "passos" contém SOMENTE operações que precisam ser executadas. Descreva
+   cada operação de forma abstrata, sem escolher nomes de ferramentas/gatilhos.
+   Ex.: {"descricao":"abrir o YouTube"};
+        {"descricao":"pesquisar por X no YouTube","termo":"X"};
+        {"descricao":"ler a nota de estudos","titulo":"estudo/Python"}.
+5. Para fato_estado, lembrete_tarefa, preferencia_gosto, correcao_estado e
+   consulta_memoria, normalmente deixe passos vazio: o Intent Engine local
+   gera a operação permitida a partir do tipo e do texto. Não invente passos
+   adicionais para essas intenções.
+6. Para pedido_nota, acao_externa ou outra ação explícita, inclua os passos
+   abstratos necessários, em ordem. Um pedido de salvar e depois ler a mesma
+   nota contém duas operações em ordem, com a segunda referenciando a nota
+   recém-criada quando possível.
+7. "depende_de" contém índices anteriores de intenções das quais esta depende.
+   Não use dependências quando a ordem da mensagem for suficiente e não houver
+   dependência real. A ordem do array é a ordem de execução.
+8. Nunca transforme um exemplo pedido em uma ação para executar no computador.
+   "me mostre um código que abra o navegador" é conteudo_tecnico, não acao_externa.
+   Só use acao_externa quando o usuário pedir para o agente realizar a ação.
+9. Nunca salve perguntas ou pedidos técnicos como fatos pessoais. A política
+   de notas do tipo deve ser respeitada. Não crie nota sem pedido ou fato claro.
+10. Não invente detalhes, prazos, nomes, conteúdo de nota ou resultados.
+    Se faltar dado essencial para uma operação, descreva a intenção e não crie
+    um passo com argumentos inventados.
+11. Máximo de 8 intenções e 8 passos por intenção. Não duplique operações.
+12. Se for apenas uma pergunta geral sem ação prática, use uma intenção
+    conteudo_tecnico ou conversa com responder=true e passos=[].
+
+Não escolha ferramentas, funções, gatilhos, bibliotecas nem comandos locais.
+A seleção de ferramenta será realizada posteriormente por outro componente.
+"""
+
+# Planejador legado de uma única operação abstrata, usado somente como fallback
+# quando o plano global estiver inválido e o classificador local precisar de um passo.
+SYSTEM_PLANEJADOR_PASSOS = """
+Você destrincha UMA intenção operacional em passos abstratos, sem escolher ferramenta.
+Responda APENAS com JSON: {"passos":[{"descricao":"...","termo":"...","titulo":"...","conteudo":"..."}]}
+Use no máximo 3 passos, não invente argumentos e devolva passos=[] se não houver ação.
 """
 
 SYSTEM_SELETOR = """

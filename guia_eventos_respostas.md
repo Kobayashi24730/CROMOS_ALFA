@@ -10,7 +10,11 @@ Separar o que o agente está fazendo, o que uma ferramenta concluiu e a resposta
 Entrada do usuário
     |
     v
-Intent Engine interpreta as intenções
+Planejador semântico recebe a mensagem inteira
+    |-- identifica objetivos e intenções independentes
+    |-- informa operações abstratas e dependências
+    v
+Intent Engine valida tipos, permissões e argumentos
     |
     v
 Laço do agente
@@ -39,10 +43,11 @@ Todo evento transportado pelo callback possui os campos comuns `tipo`, `categori
 | `tipo` | `categoria` | Significado | Encerra o turno? |
 |---|---|---|---|
 | `pensando` | `progresso` | Modelo está gerando uma resposta | Não |
-| `plano_pronto` | `progresso` | Plano de intenções está pronto | Não |
+| `plano_pronto` | `progresso` | Plano semântico está pronto; pode incluir resumo, intenções, objetivos e operações | Não |
 | `etapa_iniciada` | `progresso` | Ferramenta/etapa começou | Não |
 | `etapa_concluida` | `evento` | Ferramenta retornou sucesso | Não |
 | `etapa_falhou` | `evento` | Ferramenta retornou falha | Não |
+| `etapa_pulada` | `evento` | Operação dependente foi bloqueada porque seu pré-requisito falhou | Não |
 | `preparando_resposta` | `progresso` | O agente está compondo a resposta | Não |
 | `final` | `final` | O texto final já foi produzido | **Sim, quando `finalizado=True`** |
 
@@ -77,9 +82,9 @@ O conteúdo da resposta não é repetido dentro do evento. Ele continua sendo re
 ## Responsabilidades por arquivo
 
 - `cromos_alfa/agente/protocolo_resposta.py`: contrato `EventoResposta`, normalização dos eventos e fábrica do sinal final.
-- `cromos_alfa/agente/interpretador_entrada.py`: divide pedidos compostos e preserva intenções separadas, incluindo declarações de estudo seguidas de pedidos técnicos.
+- `cromos_alfa/agente/interpretador_entrada.py`: envia a mensagem inteira ao planejador semântico, valida o plano de intenções, define as permissões localmente e mantém o segmentador antigo apenas como fallback.
 - `cromos_alfa/agente/tipos_entrada.py` e `data/tipos_entrada.json`: reconhecem comandos explícitos de leitura de notas e pedidos de exemplos/código.
-- `cromos_alfa/agente/laco.py`: executa todas as etapas autorizadas e emite progresso/eventos com `finalizado=False`.
+- `cromos_alfa/agente/laco.py`: publica o resumo e os objetivos do plano, executa todas as etapas autorizadas e emite progresso/eventos com `finalizado=False`.
 - `cromos_alfa/nlp/chat.py`: emite o único evento `final` quando o turno estiver pronto, tanto no fluxo do agente quanto no chat direto.
 - `modules/resposta.py`: apresenta progresso e eventos; ao receber `final` + `finalizado=True`, encerra o status sem imprimir a resposta duas vezes.
 - `cromos_alfa/main.py`: entrega o texto retornado por `chat_process()` por meio de `entregar_resposta()`.
@@ -91,6 +96,8 @@ Não use `ok=True` como sinal de que a conversa acabou. `ok` significa apenas qu
 O módulo visual não decide quando o agente terminou. Ele obedece ao evento emitido por `chat_process()`. Se uma ferramenta criar uma pasta, abrir uma URL ou gravar uma nota, o laço continua processando as demais intenções e só depois o chat envia o sinal final.
 
 ## Testes
+
+O evento `plano_pronto` pode carregar também `origem_plano`, `total_intencoes`, `total_operacoes` e uma lista `intencoes` com objetivo, dependências e operações abstratas. Isso permite que a interface mostre o que o agente decidiu fazer antes de executar qualquer ferramenta. Se uma operação pré-requisito falhar, as operações que dependem dela não são executadas: o laço emite `etapa_pulada` e inclui o motivo no contexto da resposta final.
 
 As quatro suítes verificam:
 
