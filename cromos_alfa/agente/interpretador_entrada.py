@@ -15,9 +15,43 @@ from cromos_alfa.agente.tipos_entrada import carregar_tipos_padrao, classificar_
 def _pedido_explicito_de_nota(texto: str) -> bool:
     normalizado = (texto or "").lower()
     normalizado = re.sub(r"[^a-z0-9á-ú+#]+", " ", normalizado)
-    tem_verbo = re.search(r"\b(?:salva|salvar|anota|anotar|registra|registrar|guarda|guardar|coloca|colocar)\b", normalizado)
+    tem_verbo = re.search(
+        r"\b(?:cria|crie|criar|salva|salvar|anota|anotar|registra|registrar|"
+        r"guarda|guardar|coloca|colocar|escreve|escrever)\b",
+        normalizado,
+    )
     tem_alvo = re.search(r"\b(?:nota|notas|snippet|trecho|estudo|estudando|lembrete)\b", normalizado)
     return bool(tem_verbo and tem_alvo)
+
+
+def _extrair_nota_explicita(texto: str) -> Optional[dict[str, Any]]:
+    """Extrai título e conteúdo de comandos explícitos para criar uma nota.
+
+    Evita depender do LLM para transformar um pedido estruturado em argumentos
+    obrigatórios do handler. O título continua sujeito à validação de caminho
+    feita por notas.py.
+    """
+    bruto = (texto or "").strip()
+    m = re.search(
+        r"\b(?:crie|criar|cria|salve|salvar|anote|anotar)\s+(?:uma\s+)?nota\s+"
+        r"(?:chamada|com\s+nome|nomeada)\s+([\w+#.-]+)"
+        r"(?:\s+com\s+(?:o\s+)?conte[uú]do\s+"
+        r"(?:\"([^\"]*)\"|'([^']*)'|“([^”]*)”|‘([^’]*)’))?",
+        bruto,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if not m:
+        return None
+    titulo = m.group(1).strip(" .,!?:;")
+    conteudo = next((g for g in m.groups()[1:] if g is not None), "").strip()
+    if not titulo or not conteudo:
+        return None
+    return {
+        "ferramenta": "salvar_nota",
+        "titulo": titulo,
+        "conteudo": conteudo,
+        "anexar": False,
+    }
 
 
 def _normalizar_comando_lembrete(texto: str) -> str:
@@ -534,13 +568,14 @@ def _segmentar_mensagem(texto: str) -> list[str]:
 
     partes: list[str] = []
     inicio_intencao = (
-        r"(?:me\s+(?:retorne|mostre|gere|forneca|forneça|explique|diga|mande|ensine|"
+        r"(?:depois\s+(?:consulte|consulta|leia|ler|abra|consulte essa nota|leia essa nota)|"
+        r"me\s+(?:retorne|mostre|gere|forneca|forneça|explique|diga|mande|ensine|"
         r"lembre|lembra|lembre-me)|"
         r"(?:retorne|mostre|gere|explique|crie)\s+(?:um|uma|o|a)?\s*(?:codigo|código|exemplo|lista)|"
         r"quero\s+(?:um|uma)\s+(?:codigo|código|exemplo)|"
         r"preciso\s+de\s+(?:um|uma)\s+(?:codigo|código|exemplo)|"
-        r"(?:voce|você)\s+(?:consegue|pode|poderia)\s+me\s+(?:lembrar|ajudar|mostrar|retornar)|"
-        r"(?:pode|poderia)\s+me\s+(?:lembrar|mostrar|retornar|explicar)|"
+        r"(?:voce|você)\s+(?:consegue|pode|poderia)\s+me\s+(?:lembrar|ajudar|mostrar|retornar|mandar|enviar|passar|fornecer)|"
+        r"(?:pode|poderia)\s+me\s+(?:lembrar|mostrar|retornar|explicar|mandar|enviar|passar|fornecer)|"
         r"(?:tamb[eé]m\s+)?(?:eu\s+)?(?:estou|to|tô)\s+(?:estudando|aprendendo|montando|desenvolvendo)|"
         r"tamb[eé]m\s+(?:prefiro|gosto|trabalho|quero|preciso)|"
         r"(?:abra|abre|pesquise|pesquisa|toque|toca|apague|apagar|limpe|limpar|"
@@ -560,6 +595,12 @@ def _segmentar_mensagem(texto: str) -> list[str]:
             rf",\s*(?={inicio_intencao})", trecho, flags=re.IGNORECASE
         )
         for parte in partes_com_virgula:
+            # "Então" também pode introduzir um segundo pedido independente:
+            # "estou estudando C++ então poderia me mandar um exemplo?"
+            parte = re.sub(
+                r"\s+ent(?:a|ã)o\s+(?=(?:voce|você)\s+)?(?=(?:pode|poderia)\s+me\s+(?:mandar|enviar|passar|fornecer|mostrar|explicar))",
+                " e ", parte, flags=re.IGNORECASE,
+            )
             # A conjunção "e" também separa pedidos autônomos, mas não enumerações.
             subpartes = re.split(
                 rf"\s+e\s+(?={inicio_intencao})", parte, flags=re.IGNORECASE
@@ -628,12 +669,21 @@ def interpretar_entrada(
     if segmentos_substantivos:
         segmentos = segmentos_substantivos
 
+    ultima_nota_referida = ""
     for indice, segmento in enumerate(segmentos):
         tipo = _carregar_tipo_entrada(segmento, tipos)
         pedido_nota = _pedido_explicito_de_nota(segmento)
 
         if pedido_nota and (tipo is None or getattr(tipo, "chave", "") == "conteudo_tecnico"):
-            passos = _extrair_passos_llm(segmento, contexto_recente, gerar_texto)
+            nota_explicita = _extrair_nota_explicita(segmento)
+            passos = [nota_explicita] if nota_explicita else _extrair_passos_llm(
+                segmento, contexto_recente, gerar_texto
+            )
+            for passo in passos:
+                ferramenta_passo = str(passo.get("ferramenta") or "")
+                titulo_passo = str(passo.get("titulo") or "").strip()
+                if ferramenta_passo in {"salvar_nota", "editar_nota"} and titulo_passo:
+                    ultima_nota_referida = titulo_passo
             intencoes.append(IntencaoInterpretada(
                 indice=indice,
                 tipo="pedido_nota",
@@ -671,9 +721,24 @@ def interpretar_entrada(
         else:
             plano = _plano_deterministico_por_tipo(tipo, segmento, contexto_recente)
             passos = list(plano or [])
+            if chave == "consulta_memoria" and ultima_nota_referida:
+                normal_segmento = _normalizar_comando_lembrete(segmento)
+                if any(frase in normal_segmento for frase in ("essa nota", "esta nota", "a nota criada")):
+                    passos = [
+                        {**dict(p), "titulo": ultima_nota_referida}
+                        for p in passos
+                    ]
             # Uma consulta isolada é respondida diretamente pelo resultado da nota;
             # se vier junto de outra intenção, o Intent Engine pedirá composição final.
             responder = chave == "consulta_memoria"
+
+        # Registra a última nota criada/atualizada para resolver referências
+        # anafóricas em intenções seguintes, como "depois consulte essa nota".
+        for passo in passos:
+            ferramenta_passo = str(passo.get("ferramenta") or "")
+            titulo_passo = str(passo.get("titulo") or "").strip()
+            if ferramenta_passo in {"salvar_nota", "editar_nota"} and titulo_passo:
+                ultima_nota_referida = titulo_passo
 
         intencoes.append(IntencaoInterpretada(
             indice=indice,

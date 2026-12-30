@@ -140,7 +140,11 @@ def classificar_entrada_heuristica(
             "tenho algo pra", "tenho algo para", "lembra o que eu",
             "lembra o que combinamos", "me lembra o que", "minhas notas", "o que foi salvo",
         )
-    )
+    ) or bool(re.search(
+        r"\b(?:leia|ler|consulte|consultar|abra|abrir|mostre|mostrar)\s+"
+        r"(?:(?:essa|esta|a|minha)\s+)?nota\b",
+        alvo,
+    ))
     consulta_de_contexto = eh_pergunta and (
         ("lembrete" in alvo and any(x in alvo for x in ("no lembrete", "nos lembretes", "esse lembrete")))
         or ("nota" in alvo and any(x in alvo for x in ("minha", "minhas", "o que tem")))

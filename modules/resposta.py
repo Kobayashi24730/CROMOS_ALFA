@@ -7,33 +7,12 @@ from typing import Any, Callable, Optional
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.panel import Panel
+from rich.status import Status
+from rich.text import Text
 
-"""
-#? Modo de uso
-
-from modules.resposta import apresentar_chat, entregar_resposta, preparar_audio
-
-#? Só chat bonito (estilo ChatGPT)
-apresentar_chat(resultado.resposta, ok=not resultado.abortado_por_erro)
-
-#? Só áudio (ex.: modo voz / resposta falada)
-texto_tts, caminho_wav = preparar_audio(
-    resultado.resposta,
-    sintetizador=meu_tts,  # (texto_limpo, cfg) -> caminho/bytes/None
-    config_audio={"voz": "pt_BR", "velocidade": 1.05},
-)
-
-#? Texto + áudio juntos (passando o sintetizador só quando quiser)
-entregar_resposta(
-    resultado.resposta,
-    modo="ambos",
-    sintetizador_audio=meu_tts,
-    ok=not resultado.abortado_por_erro,
-)
-
-"""
 
 SintetizadorAudioCallback = Callable[[str, dict[str, Any]], Any]
+
 
 @dataclass
 class ResultadoResposta:
@@ -42,22 +21,100 @@ class ResultadoResposta:
     audio_gerado: Any = None
     pulou_audio: bool = False
 
+
+class ProgressoResposta:
+    """Exibe eventos de trabalho sem confundi-los com a resposta final.
+
+    Eventos aceitos:
+      - plano_pronto / pensando: o pedido está sendo interpretado ou respondido;
+      - etapa_iniciada: uma ferramenta/etapa começou;
+      - etapa_concluida / etapa_falhou: uma operação terminou;
+      - preparando_resposta: o agente está compondo a resposta final;
+      - final + finalizado=True: chat_process terminou de produzir a resposta.
+
+    Concluir uma etapa nunca encerra o turno. Somente o evento `final` com
+    `finalizado=True` marca a geração como concluída.
+    """
+
+    def __init__(
+        self,
+        *,
+        console: Optional[Console] = None,
+        mensagem_inicial: str = "Analisando sua solicitação...",
+        spinner: str = "dots",
+    ) -> None:
+        self.console = console or _console_padrao()
+        self.mensagem_inicial = mensagem_inicial
+        self.spinner = spinner
+        self.status: Optional[Status] = None
+        self._ativo = False
+        self.finalizado = False
+        self.evento_final: Optional[dict[str, Any]] = None
+
+    def __enter__(self) -> "ProgressoResposta":
+        self.finalizado = False
+        self.evento_final = None
+        self.status = self.console.status(Text(self.mensagem_inicial), spinner=self.spinner)
+        self.status.start()
+        self._ativo = True
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+        self.encerrar()
+        return False
+
+    def encerrar(self) -> None:
+        if self.status is not None and self._ativo:
+            self.status.stop()
+        self._ativo = False
+
+    def processar_evento(self, evento: dict[str, Any]) -> None:
+        """Atualiza o status e registra conclusões/falhas sem interromper o agente."""
+        if not isinstance(evento, dict):
+            return
+
+        tipo = str(evento.get("tipo") or "").strip().lower()
+        mensagem = str(evento.get("mensagem") or "").strip()
+
+        # O sinal final encerra o indicador de atividade, mas não imprime o
+        # conteúdo da resposta. O painel completo será entregue por
+        # entregar_resposta() depois que chat_process() retornar.
+        if tipo in {"final", "resposta_final"} and evento.get("finalizado") is True:
+            self.finalizado = True
+            self.evento_final = dict(evento)
+            self.encerrar()
+            return
+
+        if not self._ativo or self.status is None:
+            return
+
+        if tipo == "etapa_concluida":
+            self.console.print(Text("✓ ", style="green") + Text(mensagem or "Etapa concluída."))
+            self.status.update(Text("Preparando as próximas etapas...", style="dim"))
+        elif tipo == "etapa_falhou":
+            self.console.print(Text("! ", style="yellow") + Text(mensagem or "A etapa não foi concluída."))
+            self.status.update(Text("Ajustando a execução...", style="dim"))
+        elif tipo == "etapa_iniciada":
+            self.status.update(Text("⏳ " + (mensagem or "Executando etapa...")))
+        elif tipo == "preparando_resposta":
+            self.status.update(Text("✍️ Preparando a resposta final..."))
+        elif tipo == "plano_pronto":
+            self.status.update(Text("🧭 " + (mensagem or "Plano de execução preparado...")))
+        elif tipo == "pensando":
+            self.status.update(Text("🧠 " + (mensagem or "Processando...")))
+
+
 def _console_padrao() -> Console:
     return Console(highlight=False)
 
-def sanitizar_texto_para_audio(texto: str, max_chars: int = 900) -> str:
-    #? Remove formatação visual que soa ruim em TTS, sem alterar o texto do chat.
-    limpo = texto or ""
 
-    #? Substitui blocos de código por aviso curto
+def sanitizar_texto_para_audio(texto: str, max_chars: int = 900) -> str:
+    """Remove formatação que costuma soar ruim no TTS, sem alterar o chat."""
+    limpo = texto or ""
     limpo = re.sub(r"```[\s\S]*?```", " Trecho de código omitido no áudio. ", limpo)
-    #? Remove inline code mas mantém o nome curto
     limpo = re.sub(r"`([^`]+)`", r"\1", limpo)
-    #? Links Markdown [texto](url) -> texto
     limpo = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", limpo)
-    #? URLs soltas
     limpo = re.sub(r"https?://\S+", " link ", limpo)
-    #? Cabeçalhos, negrito, itálico, citação e marcadores
     limpo = re.sub(r"^#{1,6}\s*", "", limpo, flags=re.MULTILINE)
     limpo = re.sub(r"^\s*[-*+]\s+", "", limpo, flags=re.MULTILINE)
     limpo = re.sub(r"^\s*>\s*", "", limpo, flags=re.MULTILINE)
@@ -65,15 +122,13 @@ def sanitizar_texto_para_audio(texto: str, max_chars: int = 900) -> str:
     limpo = re.sub(r"\*([^*]+)\*", r"\1", limpo)
     limpo = re.sub(r"__([^_]+)__", r"\1", limpo)
     limpo = re.sub(r"_([^_]+)_", r"\1", limpo)
-
-    #? Normaliza espaços e quebras
     limpo = re.sub(r"\s+", " ", limpo).strip()
 
     if max_chars > 0 and len(limpo) > max_chars:
         corte = limpo[:max_chars].rsplit(" ", 1)[0].strip()
         limpo = f"{corte}... restante no chat."
-
     return limpo
+
 
 def apresentar_chat(
     texto: str,
@@ -85,7 +140,6 @@ def apresentar_chat(
     usar_painel: bool = True,
     imprimir: bool = True,
 ) -> str:
-    #? Formata e (opcionalmente) imprime a resposta no chat com Markdown/Rich.
     conteudo = (texto or "").strip() or "(sem resposta)"
     renderable: Any = Markdown(conteudo, code_theme="monokai")
 
@@ -100,10 +154,9 @@ def apresentar_chat(
         )
 
     if imprimir:
-        alvo = console or _console_padrao()
-        alvo.print(renderable)
-
+        (console or _console_padrao()).print(renderable)
     return conteudo
+
 
 def preparar_audio(
     texto: str,
@@ -113,25 +166,22 @@ def preparar_audio(
     max_chars: int = 900,
     forcar_fala: bool = False,
 ) -> tuple[str, Any]:
-    #? Prepara o texto para TTS e, se houver sintetizador plugado, gera/toca o áudio.
     texto_audio = sanitizar_texto_para_audio(texto, max_chars=max_chars)
     if not texto_audio:
         return "", None
-
     if sintetizador is None:
         return texto_audio, None
 
     cfg = dict(config_audio or {})
     if forcar_fala:
         cfg["forcar_fala"] = True
+    return texto_audio, sintetizador(texto_audio, cfg)
 
-    saida = sintetizador(texto_audio, cfg)
-    return texto_audio, saida
 
 def entregar_resposta(
     texto: str,
     *,
-    modo: str = "texto",  # "texto" | "audio" | "ambos"
+    modo: str = "texto",
     sintetizador_audio: Optional[SintetizadorAudioCallback] = None,
     config_audio: Optional[dict[str, Any]] = None,
     titulo: str = "CROMOS_ALFA",
@@ -140,12 +190,10 @@ def entregar_resposta(
     usar_painel: bool = True,
     max_chars_audio: int = 900,
 ) -> ResultadoResposta:
-    #? Fachada única: chama apresentar_chat, preparar_audio ou ambos conforme pedido.
     modo_norm = (modo or "texto").strip().lower()
     if modo_norm not in ("texto", "audio", "ambos"):
         raise ValueError(f"Modo de resposta inválido: {modo}")
 
-    texto_exibido = ""
     if modo_norm in ("texto", "ambos"):
         texto_exibido = apresentar_chat(
             texto,
@@ -161,7 +209,6 @@ def entregar_resposta(
     texto_audio = ""
     audio_gerado = None
     pulou_audio = True
-
     if modo_norm in ("audio", "ambos"):
         pulou_audio = False
         texto_audio, audio_gerado = preparar_audio(
@@ -177,4 +224,3 @@ def entregar_resposta(
         audio_gerado=audio_gerado,
         pulou_audio=pulou_audio,
     )
-

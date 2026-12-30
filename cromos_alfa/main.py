@@ -9,7 +9,7 @@ from cromos_alfa.nlp import estado
 from cromos_alfa.nlp.chat import chat_process
 from cromos_alfa.nlp.diagnostico_logs import formatar_resumo_logs
 from cromos_alfa.nlp.runtime import obter_runtime
-from modules.resposta import apresentar_chat, entregar_resposta
+from modules.resposta import ProgressoResposta, apresentar_chat, entregar_resposta
 
 try:
     from cromos_alfa.speech.stt import gravar_audio, transcrever_audio
@@ -50,11 +50,14 @@ def processar_turno_ia(texto_usuario: str,
         )
         return False
 
-    status = console.status("[dim bright_white]🧠 Pensando...[/dim bright_white]")
-    estado.spinner_pensando = status
     try:
-        with status:
-            resposta_ia = chat_process(texto_limpo)
+        with ProgressoResposta(console=console) as progresso:
+            # Mantém compatibilidade com a pausa do spinner durante pedidos de confirmação.
+            estado.spinner_pensando = progresso.status
+            resposta_ia = chat_process(
+                texto_limpo,
+                on_progresso=progresso.processar_evento,
+            )
     finally:
         estado.spinner_pensando = None
 

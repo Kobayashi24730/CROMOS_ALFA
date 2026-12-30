@@ -11,7 +11,8 @@ from cromos_alfa.agente.ferramentas import RegistroFerramentas
 from cromos_alfa.agente.laco import rodar_laco_agente
 from cromos_alfa.agente.memorias_agente import extrair_e_salvar_fatos
 from cromos_alfa.agente.notas import titulos_notas, contexto_notas_relevantes
-from cromos_alfa.agente.tipos_entrada import carregar_tipos_padrao, classificar_entrada_heuristica
+from cromos_alfa.agente.interpretador_entrada import interpretar_entrada
+from cromos_alfa.agente.protocolo_resposta import criar_evento_final, normalizar_evento_resposta
 from cromos_alfa.agente.registro_padrao import montar_registro
 from cromos_alfa.nlp import estado
 from cromos_alfa.nlp.config import console
@@ -107,24 +108,13 @@ def parece_comando_imperativo(texto: str) -> bool:
         for verbo in _VERBOS_IMPERATIVOS
     )
 
-def _tipo_da_entrada(texto: str):
-    try:
-        return classificar_entrada_heuristica(texto, carregar_tipos_padrao())
-    except Exception:
-        return None
-
-
 def _deve_usar_agente(texto: str) -> bool:
-    tipo = _tipo_da_entrada(texto)
-    chave = getattr(tipo, "chave", None)
-    if chave in {
-        "fato_estado", "lembrete_tarefa", "preferencia_gosto",
-        "correcao_estado", "consulta_memoria", "acao_externa",
-    }:
-        return True
-    if chave == "conteudo_tecnico":
-        return False
-    return parece_comando_imperativo(texto)
+    """Compatibilidade: decide pela saída do Intent Engine, sem classificador paralelo."""
+    try:
+        plano = interpretar_entrada(texto, contexto_recente=list(estado.historico_sessao[-8:]))
+        return bool(plano.deve_usar_agente or parece_comando_imperativo(texto))
+    except Exception:
+        return parece_comando_imperativo(texto)
 
 
 def _ler_meta_acao(meta: Any, chave: str, padrao: str = "") -> str:
@@ -335,6 +325,10 @@ def _processar_com_agente(
     rt: Any,
     sessao_id: Optional[str],
     acoes_mapa: dict[str, dict[str, Any]],
+    *,
+    gerar_texto: Optional[Any] = None,
+    plano_interpretado: Any = None,
+    on_progresso: Optional[Any] = None,
 ) -> str:
     confirmados: set[str] = set()
 
@@ -344,7 +338,7 @@ def _processar_com_agente(
         rt.memorias.salvar(tipo, chave, fato, importancia)
 
     registro = _montar_registro_atual(acoes_mapa, confirmados, _salvar_memoria_banco)
-    gerar_texto = criar_gerador_texto(temperature=0.1)
+    gerar_texto = gerar_texto or criar_gerador_texto(temperature=0.1)
     notas_disponiveis = titulos_notas()
 
     def _confirmar(nome: str, args: dict[str, Any], _exige: bool) -> bool:
@@ -383,10 +377,12 @@ def _processar_com_agente(
         registro=registro,
         gerar_texto=gerar_texto,
         registrar_evento=_registrar_evento,
+        on_progresso=on_progresso,
         sessao_id=sessao_id,
         titulos_notas=notas_disponiveis,
         confirmar=_confirmar,
         contexto_recente=list(estado.historico_sessao[-8:]),
+        plano_interpretado=plano_interpretado,
     )
 
     resposta_ia = _sanitizar_resposta_agente(resultado.resposta, resultado.passos_executados)
@@ -439,7 +435,20 @@ def _sanitizar_resposta_agente(texto: str, passos: list[dict[str, Any]] | None =
     return ""
     
 
-def chat_process(texto_usuario: str) -> str:
+def _emitir_evento_resposta_final(
+    callback: Optional[Any], resposta: str, *, ok: bool = True
+) -> None:
+    """Notifica a interface que a geração terminou; não entrega o texto."""
+    if not callable(callback):
+        return
+    try:
+        callback(criar_evento_final(resposta, ok=ok))
+    except Exception:
+        # A interface não pode impedir a entrega da resposta ao usuário.
+        pass
+
+
+def chat_process(texto_usuario: str, *, on_progresso: Optional[Any] = None) -> str:
     texto_limpo = texto_usuario.strip()
 
     if not texto_limpo:
@@ -487,18 +496,47 @@ def chat_process(texto_usuario: str) -> str:
 
     estado.ultimo_match_acao = match_acao
 
-    #? 2. Executa o agente somente depois de registrar a entrada.
-    if MODO_AGENTE and _deve_usar_agente(texto_limpo):
+    #? 2. O Intent Engine interpreta uma única vez. O chat usa o plano para
+    #? decidir o roteamento e o laco consome exatamente a mesma instância.
+    plano_interpretado = None
+    gerar_texto_agente = None
+    if MODO_AGENTE:
+        try:
+            gerar_texto_agente = criar_gerador_texto(temperature=0.1)
+            plano_interpretado = interpretar_entrada(
+                texto_limpo,
+                contexto_recente=list(estado.historico_sessao[-8:]),
+                gerar_texto=gerar_texto_agente,
+            )
+        except Exception as exc:
+            console.print(f"[yellow]⚠️ Intent Engine indisponível nesta entrada: {exc}[/yellow]")
+
+    usar_agente = bool(
+        MODO_AGENTE
+        and plano_interpretado is not None
+        and (
+            plano_interpretado.deve_usar_agente
+            or parece_comando_imperativo(texto_limpo)
+        )
+    )
+    if usar_agente:
         try:
             resposta = _processar_com_agente(
                 texto_limpo,
                 rt,
                 sessao_id,
                 acoes_mapa,
+                gerar_texto=gerar_texto_agente,
+                plano_interpretado=plano_interpretado,
+                on_progresso=on_progresso,
             )
 
             estado.ultimo_turno_usou_agente = True
-            return _sanitizar_resposta_agente(resposta)
+            resposta_final = _sanitizar_resposta_agente(resposta)
+            _emitir_evento_resposta_final(
+                on_progresso, resposta_final, ok=bool(resposta_final.strip())
+            )
+            return resposta_final
 
         except Exception as exc:
             print(f"⚠️ Falha no laço do agente: {exc}")
@@ -530,6 +568,13 @@ def chat_process(texto_usuario: str) -> str:
         console.print(f"[yellow]⚠️ Não foi possível recuperar notas para o contexto: {exc}[/yellow]")
 
     try:
+        if callable(on_progresso):
+            try:
+                on_progresso(normalizar_evento_resposta({
+                    "tipo": "pensando", "mensagem": "Gerando a resposta."
+                }))
+            except Exception:
+                pass
         resposta_ia = consultar_llm(mensagens_envio)
 
         estado.historico_sessao.append(
@@ -570,6 +615,9 @@ def chat_process(texto_usuario: str) -> str:
         if not salvou_no_banco:
             salvar_historico_json(estado.historico_sessao)
 
+        _emitir_evento_resposta_final(
+            on_progresso, resposta_ia, ok=bool(resposta_ia and resposta_ia.strip())
+        )
         return resposta_ia
 
     except Exception as e:
@@ -591,4 +639,5 @@ def chat_process(texto_usuario: str) -> str:
             except Exception:
                 pass
 
+        _emitir_evento_resposta_final(on_progresso, msg_erro, ok=False)
         return msg_erro

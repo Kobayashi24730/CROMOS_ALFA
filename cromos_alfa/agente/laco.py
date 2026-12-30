@@ -17,9 +17,11 @@ from cromos_alfa.agente.mensagens_agente import (
     montar_prompt_replanejamento,
 )
 from cromos_alfa.agente.interpretador_entrada import interpretar_entrada
+from cromos_alfa.agente.protocolo_resposta import normalizar_evento_resposta
 
 GerarTextoCallback = Callable[[str, str], str]
 RegistrarEventoCallback = Callable[[dict[str, Any]], None]
+RegistrarProgressoCallback = Callable[[dict[str, Any]], None]
 
 
 @dataclass
@@ -221,6 +223,17 @@ def _emitir_evento(
         #? Falha de telemetria/banco não deve abortar a resposta ao usuário
         pass
 
+def _emitir_progresso(
+    callback: Optional[RegistrarProgressoCallback], evento: dict[str, Any]
+) -> None:
+    """Emite progresso para a interface sem deixar falhas visuais abortarem o agente."""
+    if callback is None:
+        return
+    try:
+        callback(normalizar_evento_resposta(evento))
+    except Exception:
+        pass
+
 def _normalizar_gatilho(nome: str) -> str:
     return re.sub(r"\s+", " ", nome.replace("_", " ")).strip().upper()
 
@@ -409,6 +422,7 @@ def rodar_laco_agente(
     registro: RegistroFerramentas,
     gerar_texto: GerarTextoCallback,
     registrar_evento: Optional[RegistrarEventoCallback] = None,
+    on_progresso: Optional[RegistrarProgressoCallback] = None,
     sessao_id: Optional[str] = None,
     titulos_notas: Optional[list[str]] = None,
     confirmar: Optional[ConfirmadorCallback] = None,
@@ -433,6 +447,10 @@ def rodar_laco_agente(
         texto=entrada_usuario,
         contexto_recente=contexto_recente,
         gerar_texto=gerar_texto,
+    )
+    _emitir_progresso(
+        on_progresso,
+        {"tipo": "plano_pronto", "mensagem": "Solicitação interpretada; organizando as etapas."},
     )
     tipo_chave = interpretacao.tipo_entrada
     tipos_chave = interpretacao.tipos_entrada
@@ -532,6 +550,15 @@ def rodar_laco_agente(
         if gatilho_candidato:
             gatilhos_vistos.add(chave_dedup)
 
+        descricao_etapa = _descricao_do_passo(passo_abstrato) or str(passo.get("ferramenta") or "Executando ferramenta")
+        _emitir_progresso(
+            on_progresso,
+            {
+                "tipo": "etapa_iniciada",
+                "mensagem": descricao_etapa or "Executando ferramenta...",
+                "ferramenta": str(passo.get("ferramenta") or ""),
+            },
+        )
         ferramenta, args_log, res = _executar_passo(
             registro=registro,
             passo=passo,
@@ -545,6 +572,15 @@ def rodar_laco_agente(
         if ok and titulo_nota:
             notas_gravadas.add(titulo_nota)
         texto_res = str(res.get("texto", ""))
+        _emitir_progresso(
+            on_progresso,
+            {
+                "tipo": "etapa_concluida" if ok else "etapa_falhou",
+                "mensagem": texto_res or ("Etapa concluída." if ok else "A etapa falhou."),
+                "ferramenta": ferramenta,
+                "sucesso": ok,
+            },
+        )
         #? Passo inválido DEPOIS de um sucesso neste turno é cadeia inventada
         #? pelo planejador (ex.: "abrir resultado", "clicar vídeo"). O pedido
         #? já foi cumprido: encerra sem contar erro e sem envenenar a resposta
@@ -650,6 +686,10 @@ def rodar_laco_agente(
             tipo_entrada=tipo_chave, tipos_entrada=tipos_chave,
         )
 
+    _emitir_progresso(
+        on_progresso,
+        {"tipo": "preparando_resposta", "mensagem": "Preparando a resposta final."},
+    )
     resposta_det = _montar_resposta_deterministica(
         contexto_modelo=contexto_modelo,
         abortado_por_erro=abortado_por_erro,

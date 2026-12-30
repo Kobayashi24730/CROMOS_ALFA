@@ -1,0 +1,201 @@
+{
+  "versao": 1,
+  "prioridade_ordem": [
+    "correcao_estado",
+    "consulta_memoria",
+    "lembrete_tarefa",
+    "fato_estado",
+    "preferencia_gosto",
+    "acao_externa",
+    "conteudo_tecnico"
+  ],
+  "tipos": {
+    "fato_estado": {
+      "descricao": "Declaração de estado atual ou fato duradouro sobre o usuário.",
+      "politica_notas": "criar_ou_editar_3a_pessoa",
+      "nota_alvo": "estudo/{topico}.md",
+      "estilo_registro": "{usuario} está estudando {topico}.",
+      "palavras_chave": [
+        "estou estudando",
+        "tô estudando",
+        "to estudando",
+        "trabalho com",
+        "projeto",
+        "cursando",
+        "em andamento"
+      ],
+      "exemplos_positivos": [
+        "estou estudando c++",
+        "estou montando o saas em laravel"
+      ],
+      "exemplos_negativos": [
+        "vale a pena estudar c++?",
+        "trecho de código c++"
+      ],
+      "ferramentas_sugeridas": [
+        "editar_nota",
+        "salvar_nota"
+      ],
+      "ativo": true
+    },
+    "lembrete_tarefa": {
+      "descricao": "Pedido explícito para lembrar ou agendar algo no futuro.",
+      "politica_notas": "anexar",
+      "nota_alvo": "Lembretes.md",
+      "estilo_registro": "Lembrar {usuario} de {acao} ({prazo}).",
+      "palavras_chave": [
+        "me lembre",
+        "lembrar",
+        "amanhã",
+        "hoje",
+        "não esquecer",
+        "todo dia"
+      ],
+      "exemplos_positivos": [
+        "quero que me lembre de lavar o sapato amanhã"
+      ],
+      "exemplos_negativos": [
+        "qual a rotina ideal?"
+      ],
+      "ferramentas_sugeridas": [
+        "editar_nota",
+        "salvar_nota"
+      ],
+      "ativo": true
+    },
+    "preferencia_gosto": {
+      "descricao": "Gostos, aversões ou padrões estáveis do usuário.",
+      "politica_notas": "editar_secao",
+      "nota_alvo": "Gostos.md",
+      "estilo_registro": "{usuario} {preferencia}.",
+      "palavras_chave": [
+        "gosto",
+        "não curto",
+        "prefiro",
+        "odeio",
+        "evito"
+      ],
+      "exemplos_positivos": [
+        "não curto café doce",
+        "prefiro tema escuro"
+      ],
+      "exemplos_negativos": [
+        "qual café é mais forte?"
+      ],
+      "ferramentas_sugeridas": [
+        "ler_nota",
+        "editar_nota",
+        "salvar_nota"
+      ],
+      "ativo": true
+    },
+    "correcao_estado": {
+      "descricao": "Mudança, cancelamento ou conclusão de algo já registrado.",
+      "politica_notas": "atualizar_ou_remover",
+      "nota_alvo": "auto",
+      "estilo_registro": "Atualizado: {acao} ({status}).",
+      "palavras_chave": [
+        "parei de",
+        "mudei para",
+        "já lavei",
+        "cancelei",
+        "terminei"
+      ],
+      "exemplos_positivos": [
+        "parei de estudar c++",
+        "já lavei o sapato"
+      ],
+      "exemplos_negativos": [
+        "como cancelar uma promessa?"
+      ],
+      "ferramentas_sugeridas": [
+        "ler_nota",
+        "editar_nota"
+      ],
+      "ativo": true
+    },
+    "consulta_memoria": {
+      "descricao": "Pergunta sobre o que foi salvo, combinado ou estudado.",
+      "politica_notas": "somente_leitura",
+      "nota_alvo": "auto",
+      "estilo_registro": "",
+      "palavras_chave": [
+        "o que eu tô",
+        "o que eu estou",
+        "o que estou",
+        "lembra o que",
+        "tenho algo pra",
+        "minhas notas",
+        "guardou isso nas suas notas",
+        "salvou nas notas"
+      ],
+      "exemplos_positivos": [
+        "o que eu tô estudando?",
+        "tenho algo pra amanhã?"
+      ],
+      "exemplos_negativos": [
+        "anota que eu tô estudando"
+      ],
+      "ferramentas_sugeridas": [
+        "ler_nota"
+      ],
+      "ativo": true
+    },
+    "conteudo_tecnico": {
+      "descricao": "Trechos de código, dúvidas técnicas, exemplos ou explicações avulsas.",
+      "politica_notas": "nao_salvar",
+      "nota_alvo": null,
+      "estilo_registro": "",
+      "palavras_chave": [
+        "código",
+        "exemplo",
+        "programa",
+        "implementação",
+        "imprimir na tela",
+        "trecho",
+        "bug",
+        "erro",
+        "explica",
+        "como funciona"
+      ],
+      "exemplos_positivos": [
+        "trecho de c++ código de c++"
+      ],
+      "exemplos_negativos": [
+        "salva esse snippet nas notas de estudo"
+      ],
+      "ferramentas_sugeridas": [
+        "ler_nota"
+      ],
+      "ativo": true
+    },
+    "acao_externa": {
+      "descricao": "Comandos de mídia, busca ou automação fora das notas.",
+      "politica_notas": "nao_salvar",
+      "nota_alvo": null,
+      "estilo_registro": "",
+      "palavras_chave": [
+        "abre o",
+        "abrir o",
+        "abrir youtube",
+        "abrir google",
+        "pesquisa no youtube",
+        "pesquisar no youtube",
+        "pesquisa no google",
+        "pesquisar no google",
+        "toca música",
+        "executa"
+      ],
+      "exemplos_positivos": [
+        "abre o youtube"
+      ],
+      "exemplos_negativos": [
+        "anota pra abrir o youtube"
+      ],
+      "ferramentas_sugeridas": [
+        "executar_acao"
+      ],
+      "ativo": true
+    }
+  }
+}
