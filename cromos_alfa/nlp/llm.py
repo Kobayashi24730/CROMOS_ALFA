@@ -1,3 +1,4 @@
+import os
 from typing import Any, Callable, Optional
 import ollama
 
@@ -60,7 +61,7 @@ def consultar_llm(
     cliente = _obter_cliente(host=host)
     response = cliente.chat(
         model=modelo or MODELO_OLLAMA,
-        messages=mensagens,
+        messages=list(mensagens),
         keep_alive=keep_alive if keep_alive is not None else OLLAMA_KEEP_ALIVE,
         options=_montar_opcoes(temperature=temperature, num_ctx=num_ctx),
     )
