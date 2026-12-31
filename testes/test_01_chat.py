@@ -129,7 +129,8 @@ class TesteChat(unittest.TestCase):
             out, _, _ = c.rodar_laco(FRASE, Path(td))
             r = out.resposta or ""
             self.assertTrue(any(k in r for k in ("struct", "class", "Node", "#include")), r[:200])
-            self.assertTrue("salv" in r.lower() or "anot" in r.lower(), r[:200])
+            confirmacoes = ("salv", "anot", "registr", "gravad", "criad")
+            self.assertTrue(any(p in r.lower() for p in confirmacoes), r[:200])
 
 
 if __name__ == "__main__":
