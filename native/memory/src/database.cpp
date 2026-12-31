@@ -10,8 +10,8 @@
 
 namespace {
     std::string resolverConnStringAmbiente() {
-        cromos::env::localizarECarregarDotEnv();
-        const std::string connUrl = cromos::env::ler_env_seguro("DATABASE_URL");
+        cromo_term::env::localizarECarregarDotEnv();
+        const std::string connUrl = cromo_term::env::ler_env_seguro("DATABASE_URL");
         if (connUrl.empty()) {
             throw std::runtime_error("DATABASE_URL não configurada no ambiente ou .env.");
         }

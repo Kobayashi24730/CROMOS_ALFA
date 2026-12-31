@@ -8,9 +8,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _comum  # noqa: F401,E402  (ajusta sys.path)
 
-from cromos_alfa.agente import canal as canal_mod  # noqa: E402
-from cromos_alfa.agente import risco  # noqa: E402
-from cromos_alfa.agente.ferramentas import FerramentaSpec, RegistroFerramentas  # noqa: E402
+from cromo_term.agente import canal as canal_mod  # noqa: E402
+from cromo_term.agente import risco  # noqa: E402
+from cromo_term.agente.ferramentas import FerramentaSpec, RegistroFerramentas  # noqa: E402
 
 
 def _reg(nivel, chamadas, confirma_padrao=False):
@@ -58,7 +58,7 @@ class TesteRisco(unittest.TestCase):
         self.assertFalse(r.executar("ferr", {}, "", confirmar=lambda *a: True)["ok"])
 
     def test_remoto_tambem_vale_por_gatilho(self):
-        from cromos_alfa.agente.ferramentas import GatilhoRegra
+        from cromo_term.agente.ferramentas import GatilhoRegra
         ch = []
         r = _reg("executa", ch)
         r.registrar_gatilho(GatilhoRegra(gatilho="G", ferramenta="ferr"))
@@ -116,7 +116,7 @@ class TesteCanal(unittest.TestCase):
         canal_mod.definir_canal(self._anterior)
 
     def test_confirmar_execucao_acao_usa_o_canal_ativo(self):
-        from cromos_alfa.acoes.executor import confirmar_execucao_acao
+        from cromo_term.acoes.executor import confirmar_execucao_acao
 
         class Fake:
             nome, remoto = "fake", False
@@ -130,7 +130,7 @@ class TesteCanal(unittest.TestCase):
         self.assertIn("ABRIR X", f.perguntas[0])
 
     def test_canal_negar_tudo_falha_fechado(self):
-        from cromos_alfa.acoes.executor import confirmar_execucao_acao
+        from cromo_term.acoes.executor import confirmar_execucao_acao
         canal_mod.definir_canal(canal_mod.CanalNegarTudo())
         self.assertFalse(confirmar_execucao_acao("A", "b", "c"))
 

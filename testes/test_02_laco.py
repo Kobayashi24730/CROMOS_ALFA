@@ -54,8 +54,8 @@ class TesteLaco(unittest.TestCase):
         self.assertTrue(all(r.get("ok") for _, _, r in self.chamadas))
 
     def test_nao_executa_intencao_dependente_quando_pre_requisito_falha(self):
-        from cromos_alfa.agente.interpretador_entrada import IntencaoInterpretada, PlanoInterpretado
-        from cromos_alfa.agente.laco import rodar_laco_agente
+        from cromo_term.agente.interpretador_entrada import IntencaoInterpretada, PlanoInterpretado
+        from cromo_term.agente.laco import rodar_laco_agente
 
         with c.pasta_temp() as td:
             reg = c.registro_de_teste(Path(td))

@@ -1,0 +1,72 @@
+from typing import Any, Optional
+from rich.columns import Columns
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+
+console = Console()
+
+def _obter_status_nucleo(runtime: Optional[Any]) -> str:
+    if runtime is None:
+        try:
+            from cromo_term.nlp.runtime import obter_runtime
+            runtime = obter_runtime()
+        except Exception:
+            runtime = None
+    if runtime is None:
+        return "offline (fallback local)"
+
+    try:
+        status_db = getattr(runtime, "status_db", None)
+        if callable(status_db):
+            status = status_db()
+            if isinstance(status, dict):
+                return ", ".join(f"{k}={v}" for k, v in status.items()) if status else "online"
+            if status:
+                return str(status)
+        return "online"
+    except Exception as exc:
+        return f"indisponível ({exc})"
+
+def render_layout_cromo_term(runtime: Optional[Any]) -> None:
+    console.clear()
+    status_cpp = _obter_status_nucleo(runtime)
+
+    bloco_esq = (
+        "[bold white]Olá! bem vindo.[/bold white]\n\n"
+        "[bold #4cc2ff]  ▄▀▄  [/bold #4cc2ff]\n"
+        "[bold #4cc2ff]  █▀█  [/bold #4cc2ff]\n\n"
+        "[dim]CROMOS[/dim]\n"
+    )
+
+    bloco_dir = (
+        "[bold #4cc2ff]Tipos de gettings para atualizar.[/bold #4cc2ff]\n"
+        "Digite [bold white]/cromos[/bold white] para atualizar o painel\n\n"
+        "[bold #4cc2ff]Core status[/bold #4cc2ff]\n"
+        f"• Núcleo: {status_cpp}\n"
+        "• Digite [bold white]/sair[/bold white] para encerrar"
+    )
+
+    topo = Panel(
+        Columns([bloco_esq, bloco_dir], equal=True, expand=True),
+        title="[bold #4cc2ff] cromo_term [/bold #4cc2ff]",
+        title_align="left",
+        border_style="#4cc2ff",
+        padding=(0, 1),
+    )
+
+    tabela = Table(
+        title="Módulos e Estado",
+        title_style="bold white",
+        border_style="grey37",
+        expand=True,
+    )
+    tabela.add_column("Módulo", style="bold white", no_wrap=True)
+    tabela.add_column("Papel", style="white")
+
+    tabela.add_row("/cromos", "Renderização do painel no terminal")
+
+    console.print(topo)
+    console.print()
+    console.print(tabela)
+

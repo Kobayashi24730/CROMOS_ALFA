@@ -1,0 +1,866 @@
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any, Callable, Optional
+
+from cromo_term.agente.recuperacao import PREFIXO_PERGUNTA, recuperar_falha
+from cromo_term.agente.ferramentas import (
+    ConfirmadorCallback,
+    RegistroFerramentas,
+    ResultadoFerramenta,
+)
+from cromo_term.agente.mensagens_agente import (
+    SYSTEM_REPLANEJADOR,
+    SYSTEM_SELETOR,
+    montar_prompt_selecao,
+    montar_prompt_replanejamento,
+)
+from cromo_term.agente.interpretador_entrada import interpretar_entrada
+from cromo_term.agente.protocolo_resposta import normalizar_evento_resposta
+
+GerarTextoCallback = Callable[[str, str], str]
+RegistrarEventoCallback = Callable[[dict[str, Any]], None]
+RegistrarProgressoCallback = Callable[[dict[str, Any]], None]
+
+
+@dataclass
+class ResultadoLaco:
+    resposta: str
+    passos_executados: list[dict[str, Any]] = field(default_factory=list)
+    erros_seguidos: int = 0
+    abortado_por_erro: bool = False
+    replans: int = 0
+    selecoes: int = 0
+    sem_passos: bool = False  #? True: nada a executar (conversa); o chat responde
+    tipo_entrada: Optional[str] = None
+    tipos_entrada: list[str] = field(default_factory=list)
+
+
+def _extrair_json_plano(texto: str) -> list[dict[str, Any]]:
+    bruto = (texto or "").strip()
+    if not bruto:
+        return []
+
+    # Remove cercas ```json ... ``` se o 3B insistir em formatar
+    bruto = re.sub(r"^```(?:json)?\s*|\s*```$", "", bruto, flags=re.IGNORECASE | re.DOTALL).strip()
+
+    match = re.search(r"\{.*\}", bruto, flags=re.DOTALL)
+    if not match:
+        return []
+
+    try:
+        dados = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return []
+
+    if not isinstance(dados, dict):
+        return []
+
+    passos = dados.get("passos")
+    if not isinstance(passos, list):
+        return []
+
+    return [p for p in passos if isinstance(p, dict)]
+
+def _extrair_json_objeto(texto: str) -> dict[str, Any]:
+    bruto = (texto or "").strip()
+    if not bruto:
+        return {}
+    bruto = re.sub(r"^```(?:json)?\s*|\s*```$", "", bruto, flags=re.IGNORECASE | re.DOTALL).strip()
+    match = re.search(r"\{.*\}", bruto, flags=re.DOTALL)
+    if not match:
+        return {}
+    try:
+        dados = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return {}
+    return dados if isinstance(dados, dict) else {}
+
+def _descricao_do_passo(passo: dict[str, Any]) -> str:
+    #? Etapa 1 gera descricao abstrata; falls back para os campos legados
+    #? (gatilho/ferramenta) para nao quebrar planos no formato antigo.
+    for chave in ("descricao", "intencao", "acao", "gatilho", "ferramenta"):
+        valor = str(passo.get(chave) or "").strip()
+        if valor:
+            return valor
+    return ""
+
+def _selecionar_ferramenta(
+    registro: RegistroFerramentas,
+    passo_abstrato: dict[str, Any],
+    entrada_usuario: str,
+    gerar_texto: GerarTextoCallback,
+    contexto_recente: Optional[list[dict[str, Any]]] = None,
+    ferramentas_permitidas: Optional[set[str]] = None,
+) -> tuple[Optional[dict[str, Any]], list[dict[str, Any]]]:
+    #? Etapas 2+3: busca candidatas pela descricao do passo e deixa o modelo
+    #? escolher a melhor SOMENTE entre elas. Retorna (passo_concreto, candidatas).
+    descricao = _descricao_do_passo(passo_abstrato)
+    candidatas = registro.buscar_candidatas(descricao)
+    if ferramentas_permitidas is not None:
+        candidatas = [c for c in candidatas if str(c.get("ferramenta") or "") in ferramentas_permitidas]
+    if not candidatas:
+        return None, candidatas
+
+    prompt = montar_prompt_selecao(passo_abstrato, candidatas, entrada_usuario, contexto_recente)
+    try:
+        bruto = gerar_texto(SYSTEM_SELETOR, prompt)
+    except Exception:
+        return None, candidatas
+    escolha = _extrair_json_objeto(bruto)
+
+    ferramenta = str(escolha.get("ferramenta") or "").strip()
+    if not ferramenta or ferramenta.lower() == "null":
+        return None, candidatas
+
+    #? Validacao dura: a escolha precisa estar na lista de candidatas.
+    #? Gatilho so conta para candidatas de acao; em ferramentas comuns o campo e ignorado
+    #? (o 3B escreveu "anexar ao final" como gatilho de salvar_nota).
+    gatilho_escolhido = escolha.get("gatilho")
+    gatilho_norm = (
+        _normalizar_gatilho(str(gatilho_escolhido)) if gatilho_escolhido else ""
+    )
+    escolhida: Optional[dict[str, Any]] = None
+    for cand in candidatas:
+        if ferramenta != str(cand.get("ferramenta") or ""):
+            continue
+        cand_gatilho = str(cand.get("gatilho") or "")
+        if not cand_gatilho:
+            escolhida = cand
+            break
+        if gatilho_norm == _normalizar_gatilho(cand_gatilho):
+            escolhida = cand
+            break
+    if escolhida is None:
+        return None, candidatas
+
+    #? Argumentos permitidos = os do catalogo da ferramenta escolhida (nada de "termo" em nota).
+    permitidos = {str(k).rstrip("*") for k in (escolhida.get("args") or {})}
+    if escolhida.get("gatilho"):
+        permitidos.add("termo")  #? acoes do banco sempre aceitam termo (o executor ignora se nao usa)
+    concreto: dict[str, Any] = {"ferramenta": ferramenta}
+    if escolhida.get("gatilho"):
+        concreto["gatilho"] = str(escolhida["gatilho"])  #? nome canonico do catalogo
+
+    def _aceitar(fonte: dict[str, Any]) -> None:
+        for k, v in fonte.items():
+            if k in permitidos and v not in (None, "") and k not in concreto:
+                concreto[k] = v
+
+    _aceitar(passo_abstrato)  #? o que o planejador extraiu tem prioridade
+    escolha_args = escolha.get("args") if isinstance(escolha.get("args"), dict) else {}
+    _aceitar(escolha_args)
+    # Valida caminhos de notas sem achatar subpastas. O handler repete a
+    # validacao no momento da gravacao, como segunda barreira de seguranca.
+    if "titulo" in permitidos and isinstance(concreto.get("titulo"), str):
+        try:
+            from cromo_term.agente.notas import _caminho_nota_seguro
+            slug, _ = _caminho_nota_seguro(concreto["titulo"])
+            concreto["titulo"] = slug
+        except (ImportError, ValueError):
+            return None, candidatas
+    return concreto, candidatas
+
+def _passo_concreto_permitido(
+    registro: RegistroFerramentas,
+    passo: dict[str, Any],
+    *,
+    tipo_chave: str | None = None,
+    tipo_entrada: Any = None,
+    pedido_explicito_nota: bool = False,
+    ferramentas_permitidas: Optional[set[str]] = None,
+) -> bool:
+    """Valida a operação contra as permissões definidas pelo interpretador."""
+    ferramenta = str(passo.get("ferramenta") or "").strip()
+    gatilho = str(passo.get("gatilho") or "").strip()
+
+    if ferramentas_permitidas is not None:
+        ferramenta_real = ferramenta
+        if gatilho:
+            ferramenta_real = "executar_acao"
+        elif ferramenta and ferramenta != "executar_acao":
+            mapa = {_normalizar_gatilho(g): g for g in registro.gatilhos_ativos()}
+            if _resolver_gatilho_candidato(_normalizar_gatilho(ferramenta), mapa):
+                ferramenta_real = "executar_acao"
+        return ferramenta_real in ferramentas_permitidas
+
+    if tipo_chave == "acao_externa":
+        if ferramenta == "executar_acao":
+            return True
+        mapa = {_normalizar_gatilho(g): g for g in registro.gatilhos_ativos()}
+        candidato = gatilho or ferramenta
+        return bool(candidato and _resolver_gatilho_candidato(_normalizar_gatilho(candidato), mapa))
+
+    if pedido_explicito_nota:
+        return ferramenta in {"ler_nota", "salvar_nota", "editar_nota"}
+
+    if tipo_entrada is not None:
+        permitidas = set(getattr(tipo_entrada, "ferramentas_sugeridas", ()) or ())
+        if permitidas:
+            return ferramenta in permitidas
+
+    return True
+
+
+def _tem_passo_executavel(plano: list[dict[str, Any]]) -> bool:
+    return bool(plano)
+
+def _passo_ja_concreto(passo: dict[str, Any]) -> bool:
+    #? Compatibilidade: plano antigo ja traz ferramenta+gatilho explicitos
+    #? e a ferramenta existe no registro -> executa direto, sem selecao.
+    return bool(str(passo.get("ferramenta") or "").strip())
+
+def _emitir_evento(
+    registrar_evento: Optional[RegistrarEventoCallback],
+    evento: dict[str, Any],
+) -> None:
+    if registrar_evento is None:
+        return
+    try:
+        registrar_evento(evento)
+    except Exception:
+        #? Falha de telemetria/banco não deve abortar a resposta ao usuário
+        pass
+
+def _emitir_progresso(
+    callback: Optional[RegistrarProgressoCallback], evento: dict[str, Any]
+) -> None:
+    """Emite progresso para a interface sem deixar falhas visuais abortarem o agente."""
+    if callback is None:
+        return
+    try:
+        callback(normalizar_evento_resposta(evento))
+    except Exception:
+        pass
+
+def _normalizar_gatilho(nome: str) -> str:
+    return re.sub(r"\s+", " ", nome.replace("_", " ")).strip().upper()
+
+def _eh_erro_de_confirmacao(texto_res: str) -> bool:
+    t = (texto_res or "").lower()
+    return "confirma" in t and ("cancelad" in t or "necess" in t)
+
+def _filtrar_passos_replan(
+    passos: list[dict[str, Any]],
+    gatilhos_vistos: set[tuple[str, str]],
+    tentativas_restantes: int,
+) -> list[dict[str, Any]]:
+    #? O replan só pode trazer passos NOVOS (gatilho+termo não executado),
+    #? senão o modelo entra em loop repetindo o passo que falhou.
+    uteis: list[dict[str, Any]] = []
+    for passo in passos:
+        cand = _normalizar_gatilho(str(passo.get("gatilho") or passo.get("ferramenta") or ""))
+        termo = str(passo.get("termo") or passo.get("query") or passo.get("busca") or "").strip().lower()
+        if cand and (cand, termo) in gatilhos_vistos:
+            continue
+        uteis.append(passo)
+    return uteis[: max(0, tentativas_restantes)]
+
+def _resolver_gatilho_candidato(
+    candidato_norm: str,
+    mapa_gatilhos: dict[str, str],
+) -> Optional[str]:
+    #? Correspondência exata primeiro (comportamento atual).
+    if candidato_norm in mapa_gatilhos:
+        return mapa_gatilhos[candidato_norm]
+
+    cand = candidato_norm.split()
+    if not cand:
+        return None
+
+    #? Tolerância por prefixo de tokens para variações típicas do planejador
+    #? (ex.: "PESQUISAR_NO_YOUTUBE_COM_TERMO" -> "PESQUISAR_NO_YOUTUBE").
+    #? Só vale relação de prefixo; gatilho inventado sem prefixo conhecido
+    #? (ex.: "ABRIR_YOUTUBE_RESULTADO") continua inválido.
+    melhor: Optional[str] = None
+    melhor_len = 0
+    for norm, raw in mapa_gatilhos.items():
+        known = norm.split()
+        if len(cand) > len(known) and cand[:len(known)] == known:
+            if len(known) > melhor_len:
+                melhor, melhor_len = raw, len(known)
+        elif len(known) > len(cand) >= 2 and known[:len(cand)] == cand:
+            if len(cand) > melhor_len:
+                melhor, melhor_len = raw, len(cand)
+    return melhor
+
+def _executar_passo(
+    registro: RegistroFerramentas,
+    passo: dict[str, Any],
+    entrada_usuario: str,
+    confirmar: Optional[ConfirmadorCallback],
+) -> tuple[str, dict[str, Any], ResultadoFerramenta]:
+    ferramenta = str(passo.get("ferramenta", "")).strip()
+    gatilho = str(passo.get("gatilho", "")).strip()
+    gatilhos_raw = registro.gatilhos_ativos()
+    mapa_gatilhos = {_normalizar_gatilho(g): g for g in gatilhos_raw}
+
+    args = {
+        k: v
+        for k, v in passo.items()
+        if k != "ferramenta"
+        and v is not None
+        and (v != "" or (k == "conteudo" and passo.get("modo") == "substituir_tudo"))
+    }
+
+    #? Caso 1: passo via gatilho explícito
+    if gatilho:
+        gatilho_norm = _normalizar_gatilho(gatilho)
+        gatilho_resolvido = _resolver_gatilho_candidato(gatilho_norm, mapa_gatilhos)
+        if gatilho_resolvido is None:
+            return (
+                "passo_invalido", args,
+                {"ok": False, "texto": (
+                        f"Gatilho não autorizado ou inexistente: "
+                        f"{gatilho}"
+                    ),
+                },
+            )
+
+        args_gatilho = {
+            k: v for k, v in args.items()
+            if k != "gatilho"
+        }
+
+        res = registro.executar_gatilho(
+            gatilho=gatilho_resolvido,
+            args=args_gatilho,
+            entrada_usuario=entrada_usuario,
+            confirmar=confirmar,
+        )
+
+        args_log = {
+            "gatilho": gatilho_resolvido,
+            **args_gatilho
+        }
+
+        return "executar_acao", args_log, res
+
+    #? Caso 2: modelo colocou o nome do gatilho no campo `ferramenta`
+    ferramenta_norm = _normalizar_gatilho(ferramenta)
+    gatilho_via_ferramenta = (
+        _resolver_gatilho_candidato(ferramenta_norm, mapa_gatilhos) if not gatilho else None
+    )
+    if gatilho_via_ferramenta is not None:
+        gatilho_resolvido = gatilho_via_ferramenta
+        res = registro.executar_gatilho(
+            gatilho=gatilho_resolvido,
+            args=args,
+            entrada_usuario=entrada_usuario,
+            confirmar=confirmar,
+        )
+        args_log = {"gatilho": gatilho_resolvido, **args}
+        return "executar_acao", args_log, res
+
+    if not ferramenta:
+        return (
+            "passo_invalido",
+            args,
+            {"ok": False, "texto": "Passo sem 'ferramenta' ou 'gatilho' válido."},
+        )
+
+    res = registro.executar(
+        nome=ferramenta,
+        args=args,
+        entrada_usuario=entrada_usuario,
+        confirmar=confirmar,
+    )
+    return ferramenta, args, res
+
+
+def criar_registrador_evento_final(
+    rt: Any,
+    *,
+    on_evento_final: Optional[Callable[[dict[str, Any], Any], None]] = None,
+) -> Callable[[dict[str, Any]], None]:
+    #? Grava apenas o evento 'resposta_final' via rt.finalizar_resposta.
+    def registrar_evento(evento: dict[str, Any]) -> None:
+        if not isinstance(evento, dict):
+            return
+        if evento.get("ferramenta") != "resposta_final":
+            return
+        entrada = str(evento.get("entrada_usuario") or "")
+        resposta = str(evento.get("resposta_ia") or "")
+        acao_raw = evento.get("acao_disparada")
+        acao = "" if acao_raw is None else str(acao_raw)
+        sucesso = bool(evento.get("sucesso", False))
+
+        retorno_rt = rt.finalizar_resposta(entrada, resposta, acao, sucesso)
+        if on_evento_final is not None:
+            on_evento_final(evento, retorno_rt)
+
+    return registrar_evento
+
+def _montar_resposta_deterministica(
+    contexto_modelo: list[dict[str, Any]],
+    abortado_por_erro: bool,
+) -> Optional[str]:
+    #? Resposta montada so com o texto dos resultados (nunca devolve JSON ao usuario).
+    if not contexto_modelo:
+        return None
+    oks = [str(i.get("texto") or "").strip() for i in contexto_modelo if i.get("ok")]
+    falhas = [str(i.get("texto") or "").strip() for i in contexto_modelo if not i.get("ok")]
+    oks = [t for t in oks if t]
+    falhas = [t for t in falhas if t]
+    # repete-se o mesmo erro em cada tentativa: mostra uma vez
+    falhas = list(dict.fromkeys(falhas))
+
+    partes: list[str] = list(oks)
+    if falhas:
+        perguntas = [t for t in falhas if t.startswith(PREFIXO_PERGUNTA)]
+        falhas = [t for t in falhas if not t.startswith(PREFIXO_PERGUNTA)]
+        partes.extend(perguntas)
+        faltam = [t for t in falhas if t.startswith("Faltam dados")]
+        if faltam:
+            partes.append("Não deu para fazer: " + " ".join(faltam)
+                          + " Me diga o que falta e eu tento de novo.")
+        elif falhas:
+            partes.append("Não consegui concluir: " + " ".join(falhas))
+    return "\n".join(partes) if partes else None
+
+
+def rodar_laco_agente(
+    entrada_usuario: str,
+    registro: RegistroFerramentas,
+    gerar_texto: GerarTextoCallback,
+    registrar_evento: Optional[RegistrarEventoCallback] = None,
+    on_progresso: Optional[RegistrarProgressoCallback] = None,
+    sessao_id: Optional[str] = None,
+    titulos_notas: Optional[list[str]] = None,
+    confirmar: Optional[ConfirmadorCallback] = None,
+    max_rodadas: int = 3,
+    max_erros_seguidos: int = 3,
+    max_replans: int = 2,
+    limite_candidatas: int = 8,
+    contexto_recente: Optional[list[dict[str, Any]]] = None,
+    delegar_conversa: bool = False,
+    plano_interpretado: Any = None,
+) -> ResultadoLaco:
+    #? contexto_recente: ultimas mensagens ({"role","content"}) p/ resolver "isso", "o que eu falei".
+    #? delegar_conversa=True: sem nenhuma acao a executar devolve sem_passos=True e
+    #? resposta vazia, para o chat responder com a persona (em vez de eu responder aqui).
+    _ = titulos_notas  #? titulos nao entram mais no prompt inicial; a busca
+    #? de candidatas por descricao cobre notas quando o passo menciona nota.
+    _ = limite_candidatas
+
+    # O Intent Engine e o unico componente que interpreta a mensagem original.
+    # O laço apenas consome as intenções e executa os passos que já vêm autorizados.
+    interpretacao = plano_interpretado or interpretar_entrada(
+        texto=entrada_usuario,
+        contexto_recente=contexto_recente,
+        gerar_texto=gerar_texto,
+    )
+    tipo_chave = interpretacao.tipo_entrada
+    tipos_chave = interpretacao.tipos_entrada
+    intencoes_planejadas = [
+        {
+            "indice": item.indice,
+            "tipo": item.tipo,
+            "objetivo": item.objetivo or item.texto,
+            "responder": item.responder,
+            "depende_de": list(item.depende_de),
+            "operacoes": [
+                str(p.get("descricao") or p.get("intencao") or p.get("acao") or "Operação planejada")
+                for p in item.passos
+            ],
+        }
+        for item in interpretacao.intencoes
+    ]
+    resumo_plano = str(getattr(interpretacao, "resumo", "") or "").strip()
+    total_operacoes = sum(len(item.passos) for item in interpretacao.intencoes)
+    mensagem_plano = resumo_plano or (
+        f"Plano definido: {len(intencoes_planejadas)} intenção(ões) e "
+        f"{total_operacoes} operação(ões)."
+    )
+    _emitir_progresso(
+        on_progresso,
+        {
+            "tipo": "plano_pronto",
+            "mensagem": mensagem_plano,
+            "origem_plano": getattr(interpretacao, "origem", "desconhecida"),
+            "total_intencoes": len(intencoes_planejadas),
+            "total_operacoes": total_operacoes,
+            "intencoes": intencoes_planejadas,
+        },
+    )
+    # O limite considera a quantidade real de operações planejadas, não apenas
+    # a quantidade de intenções. Uma frase pode exigir várias ações ordenadas.
+    limite_passos = min(
+        64,
+        max(max_rodadas, sum(len(item.passos) for item in interpretacao.intencoes)),
+    )
+    plano = interpretacao.passos_para_execucao()[:limite_passos]
+    intencoes_resposta = [
+        {
+            "indice": item.indice,
+            "tipo": item.tipo,
+            "texto": item.texto,
+            "objetivo": item.objetivo,
+            "responder": item.responder,
+            "depende_de": list(item.depende_de),
+        }
+        for item in interpretacao.intencoes
+    ]
+
+    if delegar_conversa and not plano:
+        return ResultadoLaco(
+            resposta="", sem_passos=True, tipo_entrada=tipo_chave,
+            tipos_entrada=tipos_chave,
+        )
+
+    historico_passos: list[dict[str, Any]] = []
+    contexto_modelo: list[dict[str, Any]] = []
+    erros_seguidos = 0
+    abortado_por_erro = False
+    gatilhos_vistos: set[tuple[str, str]] = set()
+    notas_gravadas: set[str] = set()
+    pesquisa_ja_executada = False
+    replans = 0
+    selecoes = 0
+    fila: list[dict[str, Any]] = list(plano)
+    rodada = 0
+    # Intenções sem operações já estão satisfeitas do ponto de vista da execução.
+    # As demais só ficam concluídas quando todos os seus passos terminam com sucesso.
+    status_intencoes: dict[int, str] = {
+        item.indice: ("concluida" if not item.passos else "pendente")
+        for item in interpretacao.intencoes
+    }
+
+    meta_referencia: dict[str, Any] = {}
+    while fila:
+        envelope = fila.pop(0)
+        rodada += 1
+        meta = envelope.pop("__meta_intencao", {}) if isinstance(envelope, dict) else {}
+        meta_referencia = dict(meta or {})
+        texto_intencao = str(meta_referencia.get("texto") or entrada_usuario)
+        tipo_passo = str(meta_referencia.get("tipo") or tipo_chave or "")
+        permitidas_lista = meta_referencia.get("ferramentas_permitidas")
+        permitidas = set(permitidas_lista) if isinstance(permitidas_lista, (list, tuple, set)) else None
+        passo_abstrato = envelope
+        indice_intencao = meta_referencia.get("indice")
+        dependencias = meta_referencia.get("depende_de", [])
+        dependencias = [d for d in dependencias if isinstance(d, int)] if isinstance(dependencias, list) else []
+        bloqueadas = [d for d in dependencias if status_intencoes.get(d) != "concluida"]
+        if bloqueadas:
+            motivo = (
+                "Etapa ignorada porque depende de uma intenção que não foi concluída "
+                f"(índice(s): {', '.join(str(d + 1) for d in bloqueadas)})."
+            )
+            if isinstance(indice_intencao, int):
+                status_intencoes[indice_intencao] = "bloqueada"
+            contexto_modelo.append({
+                "intencao": indice_intencao,
+                "ok": False,
+                "ignorada": True,
+                "texto": motivo,
+            })
+            _emitir_progresso(on_progresso, {
+                "tipo": "etapa_pulada", "mensagem": motivo,
+                "intencao": indice_intencao, "depende_de": bloqueadas,
+            })
+            continue
+
+        # O passo concreto continua sujeito à política definida pelo Intent Engine.
+        passo = passo_abstrato
+        if _passo_ja_concreto(passo_abstrato):
+            if not _passo_concreto_permitido(
+                registro, passo_abstrato,
+                tipo_chave=tipo_passo,
+                ferramentas_permitidas=permitidas,
+            ):
+                if isinstance(indice_intencao, int):
+                    status_intencoes[indice_intencao] = "falhou"
+                continue
+        else:
+            concreto, candidatas = _selecionar_ferramenta(
+                registro, passo_abstrato, texto_intencao, gerar_texto,
+                contexto_recente, ferramentas_permitidas=permitidas,
+            )
+            if concreto is None:
+                # O interpretador já decidiu a intenção; sem candidata, não inventamos outra operação.
+                if isinstance(indice_intencao, int):
+                    status_intencoes[indice_intencao] = "falhou"
+                continue
+            selecoes += 1
+            passo = concreto
+
+        #? O 3B costuma gerar 2-3 passos para o mesmo pedido de nota ("criar", "anexar",
+        #? "salvar"). Depois de gravar uma nota neste turno, nao grava de novo na mesma.
+        titulo_nota = ""
+        if str(passo.get("ferramenta") or "") in ("salvar_nota", "editar_nota"):
+            titulo_nota = re.sub(
+                r"\.md$", "", str(passo.get("titulo") or "").strip(), flags=re.IGNORECASE
+            ).replace(" ", "-").lower()
+            if titulo_nota and titulo_nota in notas_gravadas:
+                continue
+
+        gatilho_candidato = _normalizar_gatilho(
+            str(passo.get("gatilho") or passo.get("ferramenta") or "")
+        )
+        termo_candidato = str(
+            passo.get("termo") or passo.get("query") or passo.get("busca") or ""
+        ).strip()
+
+        termo_norm = "" if termo_candidato.lower() in ("{termo}", "termo", "none", "null") else termo_candidato.lower()
+        #? Bloqueia chamadas de pesquisa sem termo explícito no passo (evita search_query= vazio)
+        eh_pesquisa = any(p in gatilho_candidato for p in ("PESQUIS", "BUSC", "PROCUR"))
+        if eh_pesquisa:
+            if pesquisa_ja_executada and not termo_norm:
+                continue
+            if not termo_norm and historico_passos:
+                continue
+
+        #? Evita repetir exatamente o mesmo gatilho + termo no mesmo turno
+        #? Assinatura = todos os argumentos (antes so o termo: 3 notas diferentes com o
+        #? mesmo "termo" eram descartadas como repeticao).
+        assinatura = termo_norm or json.dumps(
+            {k: v for k, v in passo.items() if k not in ("ferramenta", "gatilho")},
+            sort_keys=True, ensure_ascii=False, default=str,
+        )
+        chave_dedup = (gatilho_candidato, assinatura)
+        if gatilho_candidato and chave_dedup in gatilhos_vistos:
+            continue
+        if gatilho_candidato:
+            gatilhos_vistos.add(chave_dedup)
+
+        descricao_etapa = _descricao_do_passo(passo_abstrato) or str(passo.get("ferramenta") or "Executando ferramenta")
+        _emitir_progresso(
+            on_progresso,
+            {
+                "tipo": "etapa_iniciada",
+                "mensagem": descricao_etapa or "Executando ferramenta...",
+                "ferramenta": str(passo.get("ferramenta") or ""),
+            },
+        )
+        ferramenta, args_log, res = _executar_passo(
+            registro=registro,
+            passo=passo,
+            entrada_usuario=texto_intencao,
+            confirmar=confirmar,
+        )
+
+        #? Recuperação (uma vez por passo): corrige argumentos, aceita "já existe" ou pergunta.
+        if not bool(res.get("ok", False)):
+            rec = recuperar_falha(ferramenta, args_log, res)
+            if rec is not None:
+                if rec["tipo"] == "tratar_como_ok":
+                    res = {"ok": True, "texto": rec["texto"],
+                           "dados": {**(res.get("dados") or {}), "recuperado": True}}
+                elif rec["tipo"] == "retentar":
+                    passo_corrigido = {**passo, **rec["args"]}
+                    ferramenta, args_log, res2 = _executar_passo(
+                        registro=registro, passo=passo_corrigido,
+                        entrada_usuario=texto_intencao, confirmar=confirmar,
+                    )
+                    if res2.get("ok"):
+                        res = {**res2, "texto": f"{res2.get('texto', '')} ({rec['motivo']})".strip()}
+                    else:
+                        res = res2
+                elif rec["tipo"] == "perguntar":
+                    res = {**res, "texto": rec["texto"]}
+
+        ok = bool(res.get("ok", False))
+        if ok and eh_pesquisa:
+            pesquisa_ja_executada = True
+        if ok and titulo_nota:
+            notas_gravadas.add(titulo_nota)
+        texto_res = str(res.get("texto", ""))
+        _emitir_progresso(
+            on_progresso,
+            {
+                "tipo": "etapa_concluida" if ok else "etapa_falhou",
+                "mensagem": texto_res or ("Etapa concluída." if ok else "A etapa falhou."),
+                "ferramenta": ferramenta,
+                "sucesso": ok,
+            },
+        )
+        #? Passo inválido DEPOIS de um sucesso neste turno é cadeia inventada
+        #? pelo planejador (ex.: "abrir resultado", "clicar vídeo"). O pedido
+        #? já foi cumprido: encerra sem contar erro e sem envenenar a resposta
+        #? final com um "passo_invalido" que o usuário não pediu.
+        if ferramenta == "passo_invalido" and any(
+            bool((p.get("resultado") or {}).get("ok")) for p in historico_passos
+        ):
+            break
+
+        registro_passo = {
+            "rodada": rodada,
+            "ferramenta": ferramenta,
+            "args": args_log,
+            "resultado": dict(res),
+        }
+        historico_passos.append(registro_passo)
+        contexto_modelo.append(
+            {
+                "rodada": rodada,
+                "ferramenta": ferramenta,
+                "ok": ok,
+                "texto": texto_res,
+            }
+        )
+
+        _emitir_evento(
+            registrar_evento,
+            {
+                "sessao_id": sessao_id,
+                "entrada_usuario": entrada_usuario,
+                "acao_disparada": args_log.get("gatilho"),
+                "ferramenta": ferramenta,
+                "argumentos_json": args_log,
+                "resultado_json": dict(res),
+                "sucesso": ok,
+            },
+        )
+
+        if ok:
+            erros_seguidos = 0
+            if isinstance(indice_intencao, int) and not any(
+                isinstance(item, dict)
+                and isinstance(item.get("__meta_intencao"), dict)
+                and item["__meta_intencao"].get("indice") == indice_intencao
+                for item in fila
+            ):
+                status_intencoes[indice_intencao] = "concluida"
+        else:
+            erros_seguidos += 1
+            # Se o turno ja teve sucesso, a falha e de passo complementar
+            # inventado pelo planejador: nao replaneja nem deixa o erro
+            # antigo envenenar a resposta final.
+            ja_houve_sucesso = any(
+                bool((p.get("resultado") or {}).get("ok")) for p in historico_passos[:-1]
+            )
+            if ja_houve_sucesso:
+                contexto_modelo.pop()
+                if isinstance(indice_intencao, int):
+                    status_intencoes[indice_intencao] = "falhou"
+                if erros_seguidos >= max_erros_seguidos:
+                    abortado_por_erro = True
+                break
+            #? Devolve o erro ao modelo para ele corrigir o passo (replan).
+            #? Sem correção possível ou sem tentativas: mantém a trava atual
+            #? de abortar após max_erros_seguidos erros seguidos.
+            if (
+                replans < max_replans
+                and erros_seguidos < max_erros_seguidos
+                and not _eh_erro_de_confirmacao(texto_res)
+                and not texto_res.startswith("Faltam dados")
+                and tipo_passo in ("acao_externa", "pedido_nota")
+            ):
+                replans += 1
+                #? Correcao tambem e destrinchamento abstrato (sem lista):
+                #? os passos novos passam pela mesma busca+selecao.
+                prompt_replan = montar_prompt_replanejamento(
+                    entrada_usuario=texto_intencao,
+                    historico_passos=historico_passos,
+                    erro_atual={
+                        "rodada": rodada,
+                        "ferramenta": ferramenta,
+                        "args": args_log,
+                        "ok": False,
+                        "texto": texto_res,
+                    },
+                    tentativas_restantes=max_replans - replans + 1,
+                )
+                try:
+                    bruto_replan = gerar_texto(SYSTEM_REPLANEJADOR, prompt_replan)
+                    novos = _filtrar_passos_replan(
+                        _extrair_json_plano(bruto_replan),
+                        gatilhos_vistos,
+                        tentativas_restantes=max_replans - replans + 1
+                    )
+                except Exception:
+                    novos = []
+                if novos:
+                    # A correção herda as permissões da intenção original.
+                    novos_envelopados = [
+                        {**novo, "__meta_intencao": dict(meta_referencia)}
+                        for novo in novos
+                    ]
+                    fila = novos_envelopados + fila
+                    continue
+            if isinstance(indice_intencao, int):
+                status_intencoes[indice_intencao] = "falhou"
+            if erros_seguidos >= max_erros_seguidos:
+                abortado_por_erro = True
+                break
+
+    if delegar_conversa and not historico_passos:
+        return ResultadoLaco(
+            resposta="", sem_passos=True, selecoes=selecoes,
+            tipo_entrada=tipo_chave, tipos_entrada=tipos_chave,
+        )
+
+    _emitir_progresso(
+        on_progresso,
+        {"tipo": "preparando_resposta", "mensagem": "Preparando a resposta final."},
+    )
+    resposta_det = _montar_resposta_deterministica(
+        contexto_modelo=contexto_modelo,
+        abortado_por_erro=abortado_por_erro,
+    )
+    if resposta_det is not None and not interpretacao.requer_resposta:
+        resposta = resposta_det
+    else:
+        system_final = (
+            "[RESPOSTA_FINAL] Responda em texto corrido, nunca em JSON. "
+            "Você é o cromo_term, um assistente pessoal local. "
+            "Responda em português e atenda TODAS as intenções marcadas para resposta. "
+            "Uma intenção de salvar/editar notas não substitui uma pergunta técnica presente na mesma mensagem. "
+            "Quando houver um pedido de código, forneça o código solicitado. "
+            "Use os resultados das ferramentas para confirmar operações; nunca afirme sucesso quando ok=false. "
+            "Não invente que uma operação foi executada se ela não aparece nos resultados."
+        )
+        payload_final = json.dumps(
+            {
+                "pedido_original": entrada_usuario,
+                "intencoes_identificadas": intencoes_resposta,
+                "abortado_por_erro": abortado_por_erro,
+                "replans": replans,
+                "selecoes": selecoes,
+                "resultados_execucao": contexto_modelo,
+            },
+            ensure_ascii=False,
+        )
+        resposta = gerar_texto(system_final, payload_final).strip()
+
+    ultimo_gatilho = (
+        historico_passos[-1]["args"].get("gatilho")
+        if historico_passos
+        else None
+    )
+
+    _emitir_evento(
+        registrar_evento,
+        {
+            "sessao_id": sessao_id,
+            "entrada_usuario": entrada_usuario,
+            "resposta_ia": resposta,
+            "acao_disparada": ultimo_gatilho,
+            "ferramenta": "resposta_final",
+            "argumentos_json": None,
+            "resultado_json": {
+                "total_passos": len(historico_passos),
+                "abortado_por_erro": abortado_por_erro,
+                "replans": replans,
+                "selecoes": selecoes,
+                "passos": historico_passos,
+            },
+            "sucesso": (
+                all(bool((p.get("resultado") or {}).get("ok")) for p in historico_passos)
+                and not abortado_por_erro
+            ),
+        }
+    )
+    
+    return ResultadoLaco(
+        resposta=resposta,
+        passos_executados=historico_passos,
+        erros_seguidos=erros_seguidos,
+        abortado_por_erro=abortado_por_erro,
+        replans=replans,
+        selecoes=selecoes,
+        tipo_entrada=tipo_chave,
+        tipos_entrada=tipos_chave,
+    )

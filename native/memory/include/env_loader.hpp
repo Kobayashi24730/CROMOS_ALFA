@@ -6,7 +6,7 @@
 #include <string>
 #include <filesystem>
 
-namespace cromos::env {
+namespace cromo_term::env {
     namespace fs = std::filesystem;
 
     inline std::string trim(const std::string& s) {

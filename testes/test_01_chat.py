@@ -13,7 +13,7 @@ FRASE = "Estou estudando C++ e quero um exemplo de lista encadeada."
 
 class TesteChat(unittest.TestCase):
     def test_estudo_salvo_e_codigo_pedido_na_mesma_mensagem(self):
-        from cromos_alfa.agente.interpretador_entrada import interpretar_entrada
+        from cromo_term.agente.interpretador_entrada import interpretar_entrada
         plano = interpretar_entrada(FRASE, None, c.ModeloGravador())
         salvar = [i for i in plano.intencoes if i.passos]
         responder = [i for i in plano.intencoes if i.responder and not i.passos]
@@ -22,7 +22,7 @@ class TesteChat(unittest.TestCase):
         self.assertTrue(plano.requer_resposta, "o plano nao pede resposta composta (codigo)")
 
     def test_frase_original_separa_estudo_do_pedido_de_codigo(self):
-        from cromos_alfa.agente.interpretador_entrada import interpretar_entrada
+        from cromo_term.agente.interpretador_entrada import interpretar_entrada
         frase = (
             "Ei eu estou estudando C++ então poderia me mandar um código "
             "em C++ que imprima uma resposta na tela."
@@ -39,8 +39,8 @@ class TesteChat(unittest.TestCase):
     def test_sinal_finaliza_status_sem_confundir_etapa_com_resposta(self):
         from io import StringIO
         from rich.console import Console
-        from modules.resposta import ProgressoResposta
-        from cromos_alfa.agente.protocolo_resposta import criar_evento_final
+        from cromo_term.presentation.response import ProgressoResposta
+        from cromo_term.agente.protocolo_resposta import criar_evento_final
 
         console_teste = Console(file=StringIO(), force_terminal=False, width=100)
         progresso = ProgressoResposta(console=console_teste)
@@ -62,7 +62,7 @@ class TesteChat(unittest.TestCase):
     def test_modulo_resposta_mostra_o_plano_antes_das_operacoes(self):
         from io import StringIO
         from rich.console import Console
-        from modules.resposta import ProgressoResposta
+        from cromo_term.presentation.response import ProgressoResposta
 
         buffer = StringIO()
         console_teste = Console(file=buffer, force_terminal=False, width=100)
@@ -84,7 +84,7 @@ class TesteChat(unittest.TestCase):
     def test_modulo_resposta_exibe_etapa_sem_encerrar_a_sessao(self):
         from io import StringIO
         from rich.console import Console
-        from modules.resposta import ProgressoResposta, entregar_resposta
+        from cromo_term.presentation.response import ProgressoResposta, entregar_resposta
 
         buffer = StringIO()
         console_teste = Console(file=buffer, force_terminal=False, width=100)
@@ -123,7 +123,7 @@ class TesteChat(unittest.TestCase):
             self.assertIn("fato_estado", tipos)
             self.assertIn("conteudo_tecnico", tipos)
 
-    @unittest.skipUnless(c.REAL, "precisa do modelo real: $env:CROMOS_MODELO_REAL='1'")
+    @unittest.skipUnless(c.REAL, "precisa do modelo real: $env:CROMO_TERM_MODELO_REAL='1'")
     def test_resposta_final_tem_codigo_cpp_e_confirma_gravacao(self):
         with c.pasta_temp() as td:
             out, _, _ = c.rodar_laco(FRASE, Path(td))

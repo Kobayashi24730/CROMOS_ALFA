@@ -1,7 +1,7 @@
 """Apoio dos 4 testes (chat, laco, ferramentas, modelo). Nao e um teste.
 
 Por padrao usa um modelo FALSO (rapido, sem Ollama). Para usar o modelo real:
-    $env:CROMOS_MODELO_REAL = "1"
+    $env:CROMO_TERM_MODELO_REAL = "1"
 Nada do PC e executado de verdade e as notas vao para uma pasta temporaria.
 """
 from __future__ import annotations
@@ -17,7 +17,7 @@ RAIZ = Path(__file__).resolve().parents[1]
 if str(RAIZ) not in sys.path:
     sys.path.insert(0, str(RAIZ))
 
-REAL = os.environ.get("CROMOS_MODELO_REAL") == "1"
+REAL = os.environ.get("CROMO_TERM_MODELO_REAL") == "1"
 
 
 class ModeloGravador:
@@ -30,7 +30,7 @@ class ModeloGravador:
     def __call__(self, system: str, prompt: str) -> str:
         if REAL:
             if self._base is None:
-                from cromos_alfa.nlp.llm import criar_gerador_texto
+                from cromo_term.nlp.llm import criar_gerador_texto
                 self._base = criar_gerador_texto(temperature=0.1)
             saida = self._base(system, prompt)
         else:
@@ -125,8 +125,8 @@ def _roteiro(system: str, prompt: str) -> str:
 
 def registro_de_teste(pasta: Path):
     """Registro padrao com acoes/memoria simuladas e notas na pasta temporaria."""
-    from cromos_alfa.agente.notas import specs_notas
-    from cromos_alfa.agente.registro_padrao import montar_registro
+    from cromo_term.agente.notas import specs_notas
+    from cromo_term.agente.registro_padrao import montar_registro
 
     acoes = {"ABRIR YOUTUBE": {"gatilho": "ABRIR YOUTUBE", "permitido_user": True,
                                "alvo": "https://youtube.com", "palavras_chave": ["youtube"]}}
@@ -151,8 +151,8 @@ def registro_de_teste(pasta: Path):
 
 
 def rodar_laco(frase: str, pasta: Path, contexto: list | None = None, on_progresso=None):
-    from cromos_alfa.agente.laco import rodar_laco_agente
-    from cromos_alfa.agente.notas import titulos_notas
+    from cromo_term.agente.laco import rodar_laco_agente
+    from cromo_term.agente.notas import titulos_notas
 
     reg = registro_de_teste(pasta)
     modelo = ModeloGravador()

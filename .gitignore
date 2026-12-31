@@ -12,4 +12,14 @@ historico.json
 build_py/
 build_teste/
 model/ollama/
-logs/
+logs/.venv/
+venv/
+dist/
+*.egg-info/
+*.so
+*.dll
+*.a
+*.lib
+*.obj
+*.o
+cmake-build-*/

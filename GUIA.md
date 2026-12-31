@@ -1,4 +1,4 @@
-# Roadmap CROMOS_ALFA
+# Roadmap cromo_term
 
 ## Agente 1: assistente do PC
 1. [feito] Conferir o modelo: `llama3.2:3b` tem `tools`.

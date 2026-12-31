@@ -1,7 +1,7 @@
 """04 TESTE_MODELO: o que o LLM/Intent Engine realmente devolve.
 Entrada: Estou estudando C++ e quero um codigo de lista.
 Esperado: duas intencoes independentes: salvar o estudo e gerar o codigo.
-Rode com $env:CROMOS_MODELO_REAL='1' para imprimir prompts e JSON reais."""
+Rode com $env:CROMO_TERM_MODELO_REAL='1' para imprimir prompts e JSON reais."""
 import json
 import sys
 import unittest
@@ -16,7 +16,7 @@ FRASE = "Estou estudando C++ e quero um código de lista."
 class TesteModelo(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from cromos_alfa.agente.interpretador_entrada import interpretar_entrada
+        from cromo_term.agente.interpretador_entrada import interpretar_entrada
         cls.modelo = c.ModeloGravador()
         cls.plano = interpretar_entrada(FRASE, None, cls.modelo)
         print("\n--- intencoes ---")
@@ -40,7 +40,7 @@ class TesteModelo(unittest.TestCase):
         self.assertTrue(chamadas_planejador[0]["prompt"].endswith(f"PEDIDO: {FRASE}"))
 
     def test_planeja_pedidos_colados_sem_conjuncao_ou_virgula(self):
-        from cromos_alfa.agente.interpretador_entrada import interpretar_entrada
+        from cromo_term.agente.interpretador_entrada import interpretar_entrada
         frase = "Estou estudando Python pode me mandar um código que faça um print"
         modelo = c.ModeloGravador()
         plano = interpretar_entrada(frase, None, modelo)
@@ -53,7 +53,7 @@ class TesteModelo(unittest.TestCase):
         self.assertTrue(plano.intencoes[1].responder)
 
     def test_plano_guarda_objetivo_e_dependencia_entre_intencoes(self):
-        from cromos_alfa.agente.interpretador_entrada import interpretar_entrada
+        from cromo_term.agente.interpretador_entrada import interpretar_entrada
         frase = 'Crie uma nota chamada Teste_CROMOS com o conteúdo "Teste de gravação". Depois leia essa nota.'
         plano = interpretar_entrada(frase, None, c.ModeloGravador())
         self.assertEqual(len(plano.intencoes), 2)
@@ -76,7 +76,7 @@ class TesteModelo(unittest.TestCase):
         self.assertNotIn("estou estudando", codigo[0].texto.lower())
 
     def test_referencia_essa_nota_aponta_para_a_nota_criada(self):
-        from cromos_alfa.agente.interpretador_entrada import interpretar_entrada
+        from cromo_term.agente.interpretador_entrada import interpretar_entrada
         frase = 'Crie uma nota chamada Teste_CROMOS com o conteúdo "Teste de gravação". Depois leia essa nota.'
         plano = interpretar_entrada(frase, None, c.ModeloGravador())
         leitura = [
@@ -105,7 +105,7 @@ class TesteRegressoesDoLog(unittest.TestCase):
     """Bugs vistos no teste real de 30/12: tipo digitado errado, consulta mal classificada, JSON na resposta final."""
 
     def _plano_com_llm(self, frase, json_llm):
-        from cromos_alfa.agente.interpretador_entrada import interpretar_entrada
+        from cromo_term.agente.interpretador_entrada import interpretar_entrada
         return interpretar_entrada(frase, None, lambda s, p: json_llm)
 
     def test_tipo_com_erro_de_digitacao_do_llm_nao_derruba_o_plano(self):
@@ -124,7 +124,7 @@ class TesteRegressoesDoLog(unittest.TestCase):
         self.assertEqual([(p["ferramenta"], p["titulo"]) for p in i.passos], [("ler_nota", "Lembretes")])
 
     def test_resposta_final_nunca_e_forcada_a_json(self):
-        from cromos_alfa.nlp.llm import _eh_chamada_planejador
+        from cromo_term.nlp.llm import _eh_chamada_planejador
         payload = '{"pedido_original": "x", "resultados_execucao": [{"ferramenta": "salvar_nota"}]}'
         self.assertFalse(_eh_chamada_planejador("[RESPOSTA_FINAL] Responda em texto", payload))
 

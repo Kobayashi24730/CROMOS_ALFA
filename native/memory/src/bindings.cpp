@@ -13,22 +13,22 @@
 #include "memoria.hpp"
 #include "mensagens.hpp"
 #include "sessoes_config.hpp"
-#include "status_cromos_core.hpp"
+#include "status_cromo_term_core.hpp"
 
 namespace py = pybind11;
 
 namespace {
 
 bool iniciar_core() {
-    cromos::env::localizarECarregarDotEnv();
+    cromo_term::env::localizarECarregarDotEnv();
     const char* db_url = std::getenv("DATABASE_URL");
     return (db_url != nullptr && *db_url != '\0');
 }
 
 } // namespace
 
-PYBIND11_MODULE(cromos_core, m) {
-    m.doc() = "Modulo nativo C++ cromos_core";
+PYBIND11_MODULE(cromo_term_core, m) {
+    m.doc() = "Modulo nativo C++ cromo_term_core";
 
     m.def(
         "verificar_ambiente_db",
@@ -235,12 +235,12 @@ PYBIND11_MODULE(cromos_core, m) {
         if (db.is_none()) {
             try {
                 Database conn;
-                return cromos::status_db(conn);
+                return cromo_term::status_db(conn);
             } catch (const std::exception& e) {
                 return std::string("offline (") + e.what() + ")";
             }
         }
-        return cromos::status_db(db.cast<Database&>());
+        return cromo_term::status_db(db.cast<Database&>());
     };
 
     //? Alias opcional durante a transição para nao quebrar chamadas antigas
@@ -255,12 +255,12 @@ PYBIND11_MODULE(cromos_core, m) {
         "status",
         status_compat,
         py::arg("db") = py::none(),
-        "Retorna o status do modulo cromos_core e da conexao PostgreSQL"
+        "Retorna o status do modulo cromo_term_core e da conexao PostgreSQL"
     );
 
 
     m.def("status_db", [](Database& db) {
-        return cromos::status_db(db);
+        return cromo_term::status_db(db);
     });
 
 }

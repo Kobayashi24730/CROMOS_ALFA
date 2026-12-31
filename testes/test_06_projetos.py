@@ -8,8 +8,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _comum  # noqa: F401,E402
 
-from cromos_alfa.agente.ferramentas import RegistroFerramentas  # noqa: E402
-from cromos_alfa.agente.pacotes import carregar_pacotes, projetos  # noqa: E402
+from cromo_term.agente.ferramentas import RegistroFerramentas  # noqa: E402
+from cromo_term.agente.pacotes import carregar_pacotes, projetos  # noqa: E402
 
 
 class Base(unittest.TestCase):
@@ -209,12 +209,12 @@ class TesteCarregador(unittest.TestCase):
         self.assertEqual(len(info["ignorados"]), 3)
 
     def test_env_pacotes_vazio_nao_carrega_nada(self):
-        from cromos_alfa.agente.pacotes import nomes_configurados
+        from cromo_term.agente.pacotes import nomes_configurados
         with mock.patch.dict("os.environ", {"PACOTES": ""}):
             self.assertEqual(nomes_configurados(), [])
 
     def test_montar_registro_inclui_pacote_e_candidatas(self):
-        from cromos_alfa.agente.registro_padrao import montar_registro
+        from cromo_term.agente.registro_padrao import montar_registro
         with tempfile.TemporaryDirectory() as td:
             reg = montar_registro({}, executar_acao_tipada=lambda *a, **k: {"ok": True, "texto": "x"},
                                   config_pacotes={"pasta_projetos": Path(td)})
