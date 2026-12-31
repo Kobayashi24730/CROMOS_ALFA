@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
+from cromos_alfa.agente.recuperacao import PREFIXO_PERGUNTA, recuperar_falha
 from cromos_alfa.agente.ferramentas import (
     ConfirmadorCallback,
     RegistroFerramentas,
@@ -408,11 +409,14 @@ def _montar_resposta_deterministica(
 
     partes: list[str] = list(oks)
     if falhas:
+        perguntas = [t for t in falhas if t.startswith(PREFIXO_PERGUNTA)]
+        falhas = [t for t in falhas if not t.startswith(PREFIXO_PERGUNTA)]
+        partes.extend(perguntas)
         faltam = [t for t in falhas if t.startswith("Faltam dados")]
         if faltam:
             partes.append("Não deu para fazer: " + " ".join(faltam)
                           + " Me diga o que falta e eu tento de novo.")
-        else:
+        elif falhas:
             partes.append("Não consegui concluir: " + " ".join(falhas))
     return "\n".join(partes) if partes else None
 
@@ -636,6 +640,26 @@ def rodar_laco_agente(
             entrada_usuario=texto_intencao,
             confirmar=confirmar,
         )
+
+        #? Recuperação (uma vez por passo): corrige argumentos, aceita "já existe" ou pergunta.
+        if not bool(res.get("ok", False)):
+            rec = recuperar_falha(ferramenta, args_log, res)
+            if rec is not None:
+                if rec["tipo"] == "tratar_como_ok":
+                    res = {"ok": True, "texto": rec["texto"],
+                           "dados": {**(res.get("dados") or {}), "recuperado": True}}
+                elif rec["tipo"] == "retentar":
+                    passo_corrigido = {**passo, **rec["args"]}
+                    ferramenta, args_log, res2 = _executar_passo(
+                        registro=registro, passo=passo_corrigido,
+                        entrada_usuario=texto_intencao, confirmar=confirmar,
+                    )
+                    if res2.get("ok"):
+                        res = {**res2, "texto": f"{res2.get('texto', '')} ({rec['motivo']})".strip()}
+                    else:
+                        res = res2
+                elif rec["tipo"] == "perguntar":
+                    res = {**res, "texto": rec["texto"]}
 
         ok = bool(res.get("ok", False))
         if ok and eh_pesquisa:

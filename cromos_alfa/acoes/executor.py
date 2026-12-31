@@ -24,17 +24,10 @@ _COMANDO_DESTRUTIVO_RE = re.compile(
 
 
 def confirmar_execucao_acao(nome: str, alvo: str, motivo: str) -> bool:
-    console.print(f"[yellow]⚠️ Confirmação necessária para '{nome}' ({motivo}): {alvo}[/yellow]")
-    try:
-        resp = input(f"Confirmar execução de '{nome}' [s/N]? ").strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        console.print("[yellow]Cancelado.[/yellow]")
-        return False
+    #? A pergunta vai para o canal ativo (terminal por padrão; ver agente/canal.py).
+    from cromos_alfa.agente.canal import obter_canal
 
-    if resp not in ("s", "sim"):
-        console.print("[yellow]Cancelado.[/yellow]")
-        return False
-    return True
+    return bool(obter_canal().perguntar(f"Confirmação necessária para '{nome}' ({motivo}): {alvo}"))
 
 
 def _url_tem_query_vazia(url: str) -> bool:

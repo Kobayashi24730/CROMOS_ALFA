@@ -80,6 +80,8 @@ def montar_registro(
     incluir_editar_nota: bool = True,
     salvar_memoria_banco: Optional[Callable[[str, str, str, int], None]] = None,
     linhas_config_banco: Optional[list[dict[str, Any]]] = None,
+    pacotes: Optional[list[str]] = None,
+    config_pacotes: Optional[dict[str, Any]] = None,
 ) -> RegistroFerramentas:
     #? Monta o RegistroFerramentas padrão do CROMOS_ALFA a partir do mapa de ações.
     registro = RegistroFerramentas()
@@ -147,7 +149,20 @@ def montar_registro(
             )
         )
 
+    #? Riscos das ferramentas embutidas (ver risco.py). executar_acao continua com a
+    #? confirmação definida no banco, como antes; só ganha o bloqueio para origem remota.
+    registro.elevar_risco("executar_acao", "executa")
+    for nome_nota in ("salvar_nota", "editar_nota", "salvar_memoria"):
+        registro.elevar_risco(nome_nota, "escrita_sandbox")
+
+    #? Pacotes opcionais (PACOTES=projetos,...): agente/pacotes/<nome>.py com specs().
+    from cromos_alfa.agente.pacotes import carregar_pacotes
+    carregar_pacotes(registro, pacotes, **(config_pacotes or {}))
+
     if linhas_config_banco:
         registro.aplicar_config_banco(linhas_config_banco)
+
+    from cromos_alfa.agente.risco import auditor_padrao
+    registro.auditor = auditor_padrao()
 
     return registro

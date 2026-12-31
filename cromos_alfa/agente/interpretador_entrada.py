@@ -25,6 +25,23 @@ def _pedido_explicito_de_nota(texto: str) -> bool:
     return bool(tem_verbo and tem_alvo)
 
 
+_VERBOS_ACAO_PC = re.compile(
+    r"\b(?:abr[ae]|abrir|fech[ae]|fechar|pesquis\w*|busc\w*|procur\w*|toc[ae]|tocar|reproduz\w*|"
+    r"execut\w*|inici\w*|rod[ae]|rodar|lig[ae]|ligar|deslig\w*|mostr\w*|acess\w*|"
+    r"v[aá]\s+(?:para|ao|no)|ir\s+(?:para|ao|no)|entr[ae]\s+(?:no|na))\b",
+    flags=re.IGNORECASE,
+)
+_OBJETIVO_SEM_FERRAMENTA = (
+    "Não existe ferramenta para este pedido e NADA foi executado. Diga isso com clareza, "
+    "sem fingir que fez, e sugira o que dá para fazer (criar projeto/site, notas, abrir apps cadastrados)."
+)
+
+
+def _pede_acao_do_pc(segmento: str) -> bool:
+    """Uma 'acao_externa' só é válida se a frase tem verbo de ação (abrir, pesquisar, tocar...)."""
+    return bool(_VERBOS_ACAO_PC.search(segmento or ""))
+
+
 def _eh_consulta_de_notas(texto: str) -> bool:
     """Pergunta sobre o que ja esta guardado ("voce tem algum lembrete?", "quais minhas notas?")."""
     normal = re.sub(r"[^a-z0-9+# ]+", " ", _normalizar_comando_lembrete(texto))
@@ -744,11 +761,14 @@ def _construir_plano_global(
             return None
         segmento = str(item.get("texto") or "").strip()
         chave = _corrigir_chave_tipo(str(item.get("tipo") or ""), segmento, chaves_validas)
+        objetivo_forcado = ""
+        if chave == "acao_externa" and not _pede_acao_do_pc(segmento):
+            chave, objetivo_forcado = "conversa", _OBJETIVO_SEM_FERRAMENTA
         if chave not in chaves_validas or not segmento:
             return None
 
         tipo = tipos_por_chave.get(chave)
-        objetivo = str(item.get("objetivo") or "").strip()
+        objetivo = objetivo_forcado or str(item.get("objetivo") or "").strip()
         raw_passos = _normalizar_passos_abstratos(item.get("passos"))
         responder_modelo = item.get("responder")
         responder = responder_modelo if isinstance(responder_modelo, bool) else chave in {
@@ -832,7 +852,128 @@ def _eh_fragmento_cortesia(texto: str) -> bool:
     }
 
 
-def interpretar_entrada(
+# --------------------------------------------------------------------------
+# Comandos de projeto (pacote "projetos"): interpretação 100% determinística.
+# "crie um projeto chamado meu-site" não precisa de LLM nem de planejamento.
+# --------------------------------------------------------------------------
+_FERRAMENTAS_PROJETO = (
+    "projeto_criar", "projeto_listar", "arquivo_ler", "arquivo_escrever",
+    "gerar_codigo", "abrir_no_vscode", "servidor_local", "servidor_parar",
+)
+_NOME_PROJ = (r"([A-Za-z0-9][\w.-]{0,40}(?:\s+(?!(?:e|depois|entao|então|que|com|para|no|na|em|do|da)\b)"
+              r"[A-Za-z0-9][\w.-]{0,40}){0,3})")
+_PALAVRAS_NAO_NOME = {
+    "para", "de", "do", "da", "com", "que", "um", "uma", "novo", "nova", "chamado", "chamada",
+    "projeto", "site", "pagina", "no", "na", "em", "e", "depois",
+}
+_REGRAS_PROJETO: tuple[tuple[str, str, str], ...] = (
+    # (ferramenta, regex, grupo do nome)
+    ("abrir_no_vscode",
+     r"\b(?:abr[ae]|abrir)\s+(?:o\s+)?(?:projeto|site)\s+" + _NOME_PROJ +
+     r"\s+(?:no|em|com)\s+(?:o\s+)?(?:vs\s*code|visual\s+studio(?:\s+code)?|editor)\b", "nome"),
+    ("abrir_no_vscode",
+     r"\b(?:abr[ae]|abrir)\s+(?:o\s+)?(?:vs\s*code|visual\s+studio(?:\s+code)?)\s+(?:no|com|em)\s+(?:o\s+)?"
+     r"(?:projeto|site)\s+" + _NOME_PROJ, "nome"),
+    ("servidor_parar",
+     r"\b(?:par[ae]|parar|encerr[ae]|encerrar|fech[ae]|fechar|desligu?[ae]|desligar)\s+(?:o\s+)?servidor"
+     r"(?:\s+local)?(?:\s+d[oa])?(?:\s+(?:projeto|site))?\s+" + _NOME_PROJ, "nome"),
+    ("servidor_local",
+     r"\b(?:inici[ae]|iniciar|sub[ae]|subir|rod[ae]|rodar|execut[ae]|executar|abr[ae]|abrir|lig[ae]|ligar)\s+"
+     r"(?:o\s+)?servidor(?:\s+local)?(?:\s+d[oa])?(?:\s+(?:projeto|site))?\s+" + _NOME_PROJ, "nome"),
+    ("projeto_criar",
+     r"\b(?:cri[ae]|criar|fa[cç]a|fazer|mont[ae]|montar|inici[ae]|iniciar|come[cç][ae]|gere|gerar)\s+"
+     r"(?:um\s+|uma\s+|o\s+|a\s+)?(?:novo\s+|nova\s+)?(?:projeto|site|landing\s+page|p[aá]gina\s+web)"
+     r"(?:\s+(?:web|html))?(?:\s+(?:chamad[oa]|nomead[oa]|com\s+(?:o\s+)?nome(?:\s+de)?|de\s+nome))?\s+" + _NOME_PROJ, "nome"),
+)
+
+
+def _montar_passo_projeto(ferramenta: str, nome: str) -> Optional[dict[str, Any]]:
+    nome = re.sub(r"\s+", " ", (nome or "").strip(" .,;:!?"))
+    if not nome or nome.split()[0].lower() in _PALAVRAS_NAO_NOME:
+        return None
+    if ferramenta == "projeto_criar":
+        return {"ferramenta": ferramenta, "nome": nome, "modelo": "site_basico"}
+    return {"ferramenta": ferramenta, "projeto": nome}
+
+
+def _comandos_projeto_no_texto(texto: str) -> tuple[list[dict[str, Any]], str]:
+    """Acha TODOS os comandos de projeto na mensagem (em ordem) e devolve também o que sobrou.
+
+    Não depende do segmentador: cada regra procura sua frase no texto inteiro, então
+    "crie um projeto chamado loja e inicie o servidor do projeto loja" vira 2 passos.
+    """
+    bruto = texto or ""
+    achados: list[tuple[int, int, dict[str, Any]]] = []
+    for ferramenta, padrao, _grupo in _REGRAS_PROJETO:
+        for m in re.finditer(padrao, bruto, flags=re.IGNORECASE):
+            passo = _montar_passo_projeto(ferramenta, m.group(1))
+            if passo is not None:
+                achados.append((m.start(), m.end(), passo))
+    normal = _normalizar_comando_lembrete(bruto)
+    if re.search(r"\b(?:liste|lista|listar|mostre|mostra|quais)\b.*\bprojetos\b", normal):
+        m = re.search(r"\b(?:liste|lista|listar|mostre|mostra|quais)\b.*?\bprojetos\b", bruto, flags=re.IGNORECASE)
+        if m:
+            achados.append((m.start(), m.end(), {"ferramenta": "projeto_listar"}))
+    for m in re.finditer(r"\barquivos\s+d[oa]\s+(?:projeto|site)\s+" + _NOME_PROJ, bruto, flags=re.IGNORECASE):
+        passo = _montar_passo_projeto("projeto_listar", m.group(1))
+        if passo:
+            achados.append((m.start(), m.end(), passo))
+    achados.sort(key=lambda a: (a[0], -(a[1] - a[0])))
+    escolhidos: list[tuple[int, int, dict[str, Any]]] = []
+    fim = -1
+    for ini, f, passo in achados:
+        if ini >= fim:  # ignora sobreposição
+            escolhidos.append((ini, f, passo))
+            fim = f
+    sobra = bruto
+    for ini, f, _p in reversed(escolhidos):
+        sobra = sobra[:ini] + " " + sobra[f:]
+    return [p for _i, _f, p in escolhidos], sobra
+
+
+def _sobra_e_so_conectivo(sobra: str) -> bool:
+    normal = re.sub(r"[^a-z0-9 ]+", " ", _normalizar_comando_lembrete(sobra))
+    resto = re.sub(
+        r"\b(?:e|depois|entao|ai|tambem|por favor|pfv|cromos|ei|oi|ola|faca|faz|o seguinte|agora|logo)\b", " ", normal)
+    return not resto.strip()
+
+
+def _plano_comandos_projeto(texto: str) -> Optional["PlanoInterpretado"]:
+    """Plano sem LLM quando TODA a mensagem é comando de projeto; senão None."""
+    texto = (texto or "").strip()
+    if not texto:
+        return None
+    passos, sobra = _comandos_projeto_no_texto(texto)
+    if not passos:
+        if re.search(
+            r"^\W*(?:\w+\W+){0,3}?(?:cri[ae]|criar|fa[cç]a|monte|montar|gere|gerar)\s+(?:um\s+|uma\s+)?(?:novo\s+|nova\s+)?"
+            r"(?:projeto|site)\s*[.!?]*$", texto, flags=re.IGNORECASE):
+            return PlanoInterpretado(
+                texto_original=texto, origem="regras_projeto", resumo="Falta o nome do projeto.",
+                intencoes=[IntencaoInterpretada(
+                    indice=0, tipo="conversa", texto=texto, politica_notas="nao_aplicavel",
+                    ferramentas_permitidas=(), passos=(), responder=True,
+                    objetivo="Perguntar qual nome o projeto deve ter (nada foi criado ainda)",
+                )],
+            )
+        return None
+    if not _sobra_e_so_conectivo(sobra):
+        return None
+    intencoes = [
+        IntencaoInterpretada(
+            indice=i, tipo="projeto_codigo", texto=texto if len(passos) == 1 else f"passo {i + 1} de {len(passos)}",
+            politica_notas="nao_salvar", ferramentas_permitidas=_FERRAMENTAS_PROJETO,
+            passos=(passo,), responder=False, objetivo="Executar o comando de projeto",
+        )
+        for i, passo in enumerate(passos)
+    ]
+    return PlanoInterpretado(
+        texto_original=texto, intencoes=intencoes,
+        resumo="Comando de projeto interpretado por regras locais.", origem="regras_projeto",
+    )
+
+
+def _interpretar_geral(
     texto: str,
     contexto_recente: Optional[list[dict[str, Any]]] = None,
     gerar_texto: Optional[Callable[[str, str], str]] = None,
@@ -897,6 +1038,13 @@ def interpretar_entrada(
             continue
 
         chave = tipo.chave
+        if chave == "acao_externa" and not _pede_acao_do_pc(segmento):
+            intencoes.append(IntencaoInterpretada(
+                indice=indice, tipo="conversa", texto=segmento,
+                politica_notas="nao_aplicavel", ferramentas_permitidas=(),
+                passos=(), responder=True, objetivo=_OBJETIVO_SEM_FERRAMENTA,
+            ))
+            continue
         ferramentas = tuple(tipo.ferramentas_sugeridas)
         if chave == "conteudo_tecnico":
             passos = []
@@ -933,3 +1081,72 @@ def interpretar_entrada(
         resumo="Plano de contingência por regras locais.",
         origem="heuristica_fallback",
     )
+
+
+def _limpar_conectivos(texto: str) -> str:
+    t = (texto or "").strip()
+    padrao_ini = r"^[\s,;.]*(?:e|depois|ent[aã]o|a[ií]|tamb[eé]m|al[eé]m disso)\b[\s,;.]*"
+    padrao_fim = r"[\s,;.]*\b(?:e|depois|ent[aã]o)\b[\s,;.]*$"
+    anterior = None
+    while anterior != t:
+        anterior = t
+        t = re.sub(padrao_ini, "", t, flags=re.IGNORECASE)
+        t = re.sub(padrao_fim, "", t, flags=re.IGNORECASE)
+    return t.strip(" ,;.")
+
+
+def _plano_de_passos_projeto(texto: str, passos: list[dict[str, Any]]) -> "PlanoInterpretado":
+    intencoes = [
+        IntencaoInterpretada(
+            indice=i, tipo="projeto_codigo", texto=texto if len(passos) == 1 else f"passo {i + 1} de {len(passos)}",
+            politica_notas="nao_salvar", ferramentas_permitidas=_FERRAMENTAS_PROJETO,
+            passos=(passo,), responder=False, objetivo="Executar o comando de projeto",
+        )
+        for i, passo in enumerate(passos)
+    ]
+    return PlanoInterpretado(
+        texto_original=texto, intencoes=intencoes,
+        resumo="Comando de projeto interpretado por regras locais.", origem="regras_projeto",
+    )
+
+
+def _mesclar_planos(texto: str, primeiro: "PlanoInterpretado", segundo: "PlanoInterpretado") -> "PlanoInterpretado":
+    from dataclasses import replace
+    deslocamento = len(primeiro.intencoes)
+    resto = [
+        replace(i, indice=i.indice + deslocamento,
+                depende_de=tuple(d + deslocamento for d in i.depende_de))
+        for i in segundo.intencoes
+    ]
+    return PlanoInterpretado(
+        texto_original=texto, intencoes=list(primeiro.intencoes) + resto,
+        resumo=" | ".join(x for x in (primeiro.resumo, segundo.resumo) if x),
+        origem=f"{primeiro.origem}+{segundo.origem}",
+    )
+
+
+def interpretar_entrada(
+    texto: str,
+    contexto_recente: Optional[list[dict[str, Any]]] = None,
+    gerar_texto: Optional[Callable[[str, str], str]] = None,
+) -> PlanoInterpretado:
+    """Planeja a mensagem inteira.
+
+    1) Comandos de projeto (criar/abrir/servidor/listar) são reconhecidos por regras, em
+       qualquer posição da frase, sem LLM.
+    2) O que sobrar da frase segue o caminho normal (planejador LLM com fallback), e os
+       dois planos são unidos na ordem: "crie o projeto X e me conte uma piada" vira
+       uma intenção de projeto + uma de conversa.
+    """
+    plano_puro = _plano_comandos_projeto(texto)
+    if plano_puro is not None:
+        return plano_puro
+    passos, sobra = _comandos_projeto_no_texto(texto or "")
+    if passos:
+        resto = _limpar_conectivos(sobra)
+        projeto = _plano_de_passos_projeto(texto, passos)
+        if resto:
+            return _mesclar_planos(texto, projeto, _interpretar_geral(resto, contexto_recente, gerar_texto))
+        return projeto
+    return _interpretar_geral(texto, contexto_recente, gerar_texto)
+

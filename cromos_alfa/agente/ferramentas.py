@@ -3,6 +3,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, TypedDict
 
+from cromos_alfa.agente import risco as _risco
+
 
 class ResultadoFerramenta(TypedDict, total=False):
     ok: bool                  #? obrigatório no retorno real
@@ -22,6 +24,7 @@ class FerramentaSpec:
     handler: HandlerFerramenta
     requer_confirmacao_padrao: bool = False
     gatilhos: tuple[str, ...] = ()
+    risco: str = "leitura"  #? leitura | escrita_sandbox | executa | externo (ver risco.py)
 
 
 @dataclass
@@ -31,6 +34,7 @@ class FerramentaRuntime:
     parametros: dict[str, Any]
     requer_confirmacao: bool
     ativo: bool = True
+    risco: str = "leitura"
 
     @property
     def nome(self) -> str:
@@ -150,6 +154,14 @@ class RegistroFerramentas:
     def __init__(self) -> None:
         self._runtimes: dict[str, FerramentaRuntime] = {}
         self._gatilhos: dict[str, GatilhoRegra] = {}
+        self.origem_padrao: str = "local"  #? "remoto" num registro usado por canal remoto
+        self.auditor: Optional[Callable[[dict[str, Any]], None]] = None
+
+    def elevar_risco(self, nome: str, nivel: str) -> None:
+        #? Só sobe: nada rebaixa o risco declarado no código.
+        rt = self._runtimes.get(nome.strip())
+        if rt is not None:
+            rt.risco = _risco.nivel_maximo(rt.risco, nivel)
 
     def registrar(self, spec: FerramentaSpec, sobrescrever: bool = True) -> None:
         nome = spec.nome.strip()
@@ -164,6 +176,7 @@ class RegistroFerramentas:
             parametros=dict(spec.parametros),
             requer_confirmacao=spec.requer_confirmacao_padrao,
             ativo=True,
+            risco=_risco.normalizar_nivel(spec.risco),
         )
 
         for g in spec.gatilhos:
@@ -233,6 +246,9 @@ class RegistroFerramentas:
 
             if linha.get("requer_confirmacao") is not None:
                 rt.requer_confirmacao = rt.spec.requer_confirmacao_padrao or bool(linha["requer_confirmacao"])
+
+            if linha.get("risco"):
+                rt.risco = _risco.nivel_maximo(rt.risco, linha["risco"])  #? banco só eleva
 
             if linha.get("ativo") is not None:
                 rt.ativo = bool(linha["ativo"])
@@ -307,18 +323,50 @@ class RegistroFerramentas:
         entrada_usuario: str,
         confirmar: Optional[ConfirmadorCallback] = None,
         requer_confirmacao_override: Optional[bool] = None,
+        origem: Optional[str] = None,
+    ) -> ResultadoFerramenta:
+        origem_ef = (origem or self.origem_padrao or "local").strip().lower()
+        resultado = self._executar_interno(
+            nome, args, entrada_usuario, confirmar, requer_confirmacao_override, origem_ef
+        )
+        if self.auditor is not None:
+            rt = self.get_runtime(nome)
+            try:
+                self.auditor(_risco.montar_evento(
+                    nome, rt.risco if rt else "desconhecido", origem_ef, args, resultado
+                ))
+            except Exception:
+                pass  #? auditoria nunca derruba a execução
+        return resultado
+
+    def _executar_interno(
+        self,
+        nome: str,
+        args: dict[str, Any],
+        entrada_usuario: str,
+        confirmar: Optional[ConfirmadorCallback],
+        requer_confirmacao_override: Optional[bool],
+        origem: str,
     ) -> ResultadoFerramenta:
         rt = self.get_runtime(nome)
         if rt is None:
             return {"ok": False, "texto": f"Ferramenta desconhecida: {nome}"}
         if not rt.ativo:
             return {"ok": False, "texto": f"Ferramenta desativada: {rt.nome}"}
+        if not _risco.permitido_para_origem(rt.risco, origem):
+            return {
+                "ok": False,
+                "texto": f"'{rt.nome}' (risco {rt.risco}) não pode ser disparada por canal remoto.",
+            }
 
         exige_conf = (
             rt.requer_confirmacao
             if requer_confirmacao_override is None
             else requer_confirmacao_override
         )
+        #? Risco 'externo' confirma SEMPRE: nem override, nem banco, nem modelo desligam.
+        if _risco.exige_confirmacao_sempre(rt.risco):
+            exige_conf = True
 
         try:
             if args is None:
@@ -363,6 +411,7 @@ class RegistroFerramentas:
         args: Optional[dict[str, Any]],
         entrada_usuario: str,
         confirmar: Optional[ConfirmadorCallback] = None,
+        origem: Optional[str] = None,
     ) -> ResultadoFerramenta:
         resolvido = self.resolver_gatilho(gatilho)
         if resolvido is None:
@@ -378,4 +427,5 @@ class RegistroFerramentas:
             entrada_usuario=entrada_usuario,
             confirmar=confirmar,
             requer_confirmacao_override=exige_conf,
+            origem=origem,
         )
