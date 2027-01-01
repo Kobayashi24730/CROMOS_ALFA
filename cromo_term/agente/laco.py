@@ -400,14 +400,32 @@ def _montar_resposta_deterministica(
     #? Resposta montada so com o texto dos resultados (nunca devolve JSON ao usuario).
     if not contexto_modelo:
         return None
-    oks = [str(i.get("texto") or "").strip() for i in contexto_modelo if i.get("ok")]
-    falhas = [str(i.get("texto") or "").strip() for i in contexto_modelo if not i.get("ok")]
-    oks = [t for t in oks if t]
-    falhas = [t for t in falhas if t]
-    # repete-se o mesmo erro em cada tentativa: mostra uma vez
-    falhas = list(dict.fromkeys(falhas))
+    oks: list[str] = []
+    falhas: list[str] = []
+    simulados: list[str] = []
 
+    for item in contexto_modelo:
+        texto = str(item.get("texto") or "").strip()
+        if not texto:
+            continue
+
+        if "[SIMULADO]" in texto.upper():
+            simulados.append(texto)
+        elif item.get("ok"):
+            oks.append(texto)
+        else:
+            falhas.append(texto)
+
+    falhas = list(dict.fromkeys(falhas))
     partes: list[str] = list(oks)
+
+    if simulados:
+        partes.append(
+            "As operações foram apenas simuladas. "
+            "Nenhuma ação foi executada de verdade."
+        )
+        partes.extend(simulados)
+
     if falhas:
         perguntas = [t for t in falhas if t.startswith(PREFIXO_PERGUNTA)]
         falhas = [t for t in falhas if not t.startswith(PREFIXO_PERGUNTA)]
@@ -796,11 +814,22 @@ def rodar_laco_agente(
         on_progresso,
         {"tipo": "preparando_resposta", "mensagem": "Preparando a resposta final."},
     )
+
     resposta_det = _montar_resposta_deterministica(
         contexto_modelo=contexto_modelo,
         abortado_por_erro=abortado_por_erro,
     )
-    if resposta_det is not None and not interpretacao.requer_resposta:
+    somente_acoes_externas = (
+        bool(interpretacao.intencoes) and all(getattr(item, "tipo", "") == "acao_externa" for item in interpretacao.intencoes)
+    )
+    ha_resultado_simulado = any(
+        "[SIMULADO]" in str(item.get("texto") or "").upper() for item in contexto_modelo
+    )
+
+    if resposta_det is not None and (
+        not interpretacao.requer_resposta
+        or (somente_acoes_externas and ha_resultado_simulado)
+    ):
         resposta = resposta_det
     else:
         system_final = (
