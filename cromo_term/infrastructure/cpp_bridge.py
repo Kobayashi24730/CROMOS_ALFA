@@ -1,3 +1,4 @@
+import importlib
 import json
 import os
 import sys
@@ -29,32 +30,85 @@ def _serializar_json(valor: Any) -> str:
         return "{}"
 
 
+
 def carregar_modulo_cromo_term(raiz_projeto: Optional[Path] = None):
     if raiz_projeto is None:
-        raiz_projeto = Path(__file__).resolve().parent.parent
+        raiz_projeto = Path(__file__).resolve().parents[2]
 
+    raiz_projeto = Path(raiz_projeto).resolve()
+
+    # Registra os diretórios necessários para carregar as DLLs.
     if sys.platform == "win32" and hasattr(os, "add_dll_directory"):
-        ucrt_bin = Path(MSYS_UCRT64_BIN)
-        if ucrt_bin.is_dir():
-            handle = os.add_dll_directory(str(ucrt_bin))
-            _DLL_HANDLES.append(handle)
+        diretorios_dll = [
+            Path(MSYS_UCRT64_BIN),
+            Path(sys.base_prefix),
+            Path(sys.executable).parent,
+            Path.home() / ".platformio" / "python3",
+        ]
 
-    build_dir = raiz_projeto / "build_py"
-    if not build_dir.is_dir():
-        raise FileNotFoundError(f"Diretório do módulo C++ não encontrado: {build_dir}")
+        registrados = set()
 
-    build_str = str(build_dir)
-    if build_str not in sys.path:
-        sys.path.insert(0, build_str)
+        for diretorio in diretorios_dll:
+            diretorio = diretorio.resolve()
 
-    import cromo_term_core as cc
+            if diretorio.is_dir() and str(diretorio).lower() not in registrados:
+                try:
+                    handle = os.add_dll_directory(str(diretorio))
+                    _DLL_HANDLES.append(handle)
+                    registrados.add(str(diretorio).lower())
+                except OSError:
+                    pass
 
-    if hasattr(cc, "verificar_ambiente_db") and not cc.verificar_ambiente_db():
-        raise RuntimeError(
-            "Ambiente do banco invalido: verifique DATABASE_URL no .env"
-        )
+    # Prioriza o build Python 3.11 que já foi testado.
+    builds = [
+        raiz_projeto / "build_py_311",
+        raiz_projeto / "build_py",
+    ]
 
-    return cc
+    erros = []
+
+    for build_dir in builds:
+        if not build_dir.is_dir():
+            continue
+
+        build_str = str(build_dir.resolve())
+
+        if build_str not in sys.path:
+            sys.path.insert(0, build_str)
+
+        # Primeiro tenta o nome atual; depois, o nome legado.
+        for nome_modulo in ("cromo_term_core", "cromos_core"):
+            try:
+                cc = importlib.import_module(nome_modulo)
+
+                if hasattr(cc, "verificar_ambiente_db"):
+                    if not cc.verificar_ambiente_db():
+                        raise RuntimeError(
+                            "Ambiente do banco inválido: "
+                            "verifique DATABASE_URL no .env"
+                        )
+
+                return cc
+
+            except ModuleNotFoundError as erro:
+                # Só continua se o próprio módulo não foi encontrado.
+                if erro.name == nome_modulo:
+                    erros.append(f"{nome_modulo}: não encontrado em {build_dir}")
+                    continue
+                raise
+
+            except ImportError as erro:
+                erros.append(
+                    f"Falha ao importar {nome_modulo} em {build_dir}: {erro}"
+                )
+
+    detalhes = "\n".join(erros)
+
+    raise ImportError(
+        "Não foi possível carregar o núcleo C++ do CROMO_TERM.\n"
+        f"Builds verificados: {builds}\n"
+        f"Detalhes:\n{detalhes}"
+    )
 
 
 class CromoTermRuntime:
