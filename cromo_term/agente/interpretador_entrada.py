@@ -26,9 +26,12 @@ def _pedido_explicito_de_nota(texto: str) -> bool:
 
 
 _VERBOS_ACAO_PC = re.compile(
-    r"\b(?:abr[ae]|abrir|fech[ae]|fechar|pesquis\w*|busc\w*|procur\w*|toc[ae]|tocar|reproduz\w*|"
-    r"execut\w*|inici\w*|rod[ae]|rodar|lig[ae]|ligar|deslig\w*|mostr\w*|acess\w*|"
-    r"v[aá]\s+(?:para|ao|no)|ir\s+(?:para|ao|no)|entr[ae]\s+(?:no|na))\b",
+    r"\b(?:abr[ae]|abrir|fech[ae]|fechar|"
+    r"pesquis(?:ar|e|em)|busc(?:ar|e|em)|procur(?:ar|e|em)|"
+    r"toc[ae]|tocar|reproduz\w*|execut\w*|inici\w*|"
+    r"rod[ae]|rodar|lig[ae]|ligar|deslig\w*|mostr\w*|acess\w*|"
+    r"v[aá]\s+(?:para|ao|no)|ir\s+(?:para|ao|no)|"
+    r"entr[ae]\s+(?:no|na))\b",
     flags=re.IGNORECASE,
 )
 _OBJETIVO_SEM_FERRAMENTA = (
@@ -38,7 +41,7 @@ _OBJETIVO_SEM_FERRAMENTA = (
 
 
 def _pede_acao_do_pc(segmento: str) -> bool:
-    """Uma 'acao_externa' só é válida se a frase tem verbo de ação (abrir, pesquisar, tocar...)."""
+    """Identifica verbos de execução, sem confundir substantivos com ações."""
     return bool(_VERBOS_ACAO_PC.search(segmento or ""))
 
 def _pede_execucao_externa(segmento: str) -> bool:

@@ -1,5 +1,6 @@
 import os
 import re
+import shutil
 import shlex
 import subprocess
 import webbrowser
@@ -113,20 +114,42 @@ def executar_acao_tipada(
             return {"ok": False, "texto": "alvo vazio para exec_app"}
 
         console.print(f"[bold #4cc2ff]🪟 Abrindo app:[/bold #4cc2ff] {alvo_limpo}")
+        nome_app = re.sub(r"\s+", "", alvo_limpo.lower())
+        #?  Resolve aliases conhecidos para executáveis reais.
+        aplicativos = {
+            "vscode": os.path.join(
+                os.environ.get("LOCALAPPDATA", ""),
+                "Programs",
+                "Microsoft VS Code",
+                "Code.exe",
+            ),
+            "code": os.path.join(
+                os.environ.get("LOCALAPPDATA", ""),
+                "Programs",
+                "Microsoft VS Code",
+                "Code.exe",
+            ),
+            "visualstudiocode": os.path.join(
+                os.environ.get("LOCALAPPDATA", ""),
+                "Programs",
+                "Microsoft VS Code",
+                "Code.exe",
+            ),
+        }
+        executavel = aplicativos.get(nome_app)
+        if executavel:
+            if not executavel and os.path.isfile(executavel):
+                executavel = alvo_limpo
+            if not executavel:
+                return {"ok": False, "texto": f"Aplicativo não encontrado: {alvo_limpo}"}
+
         try:
-            if os.path.exists(alvo_limpo) and " " not in alvo_limpo:
-                os.startfile(alvo_limpo)
-                return {"ok": True, "texto": f"App aberto: {alvo_limpo}"}
-            subprocess.Popen(shlex.split(alvo_limpo, posix=False), shell=False)
-            return {"ok": True, "texto": f"App iniciado: {alvo_limpo}"}
-        except OSError as e_popen:
-            try:
-                subprocess.Popen(alvo_limpo, shell=True)
-                return {"ok": True, "texto": f"App iniciado via shell: {alvo_limpo}"}
-            except OSError as e_shell:
-                msg = f"Falha ao abrir app '{alvo_limpo}': {e_shell or e_popen}"
-                console.print(f"[red]❌ {msg}[/red]")
-                return {"ok": False, "texto": msg}
+            processo = subprocess.Popen([executavel], shell=False)
+            return {"ok": True, "texto": f"Solicitação de abertura enviada: {executavel} (PID {processo.pid})"}
+        except OSError as erro:
+            msg = f"Falha ao iniciar '{alvo_limpo}': {erro}"
+            console.print(f"[red]❌ {msg}[/red]")
+            return {"ok": False, "texto": msg}
 
     if tipo == "comando_sistema":
         if not alvo_limpo:
