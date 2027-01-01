@@ -260,10 +260,12 @@ def criar_gerador_texto(
 
         if usar_json:
             kwargs["format"] = "json"
-            #? JSON estruturado e curto: limita a saida (no 3B em CPU cada token custa ~0,25 s)
-            kwargs["options"] = {**kwargs["options"], "num_predict": 200}
+            # Limite configurável para respostas estruturadas.
+            limite_json = _int_env("OLLAMA_JSON_MAX_TOKENS", 512)
+            kwargs["options"] = {**kwargs["options"], "num_predict": limite_json}
 
-        cliente = _obter_cliente(host=host)
+        timeout_json = _int_env("OLLAMA_JSON_TIMEOUT", 150)
+        cliente = _obter_cliente(host=host, timeout=timeout_json if usar_json else None)
         response = cliente.chat(**kwargs)
         return _extrair_conteudo_ollama(response)
     return gerar_texto

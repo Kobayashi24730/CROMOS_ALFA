@@ -41,6 +41,20 @@ def _pede_acao_do_pc(segmento: str) -> bool:
     """Uma 'acao_externa' só é válida se a frase tem verbo de ação (abrir, pesquisar, tocar...)."""
     return bool(_VERBOS_ACAO_PC.search(segmento or ""))
 
+def _pede_execucao_externa(segmento: str) -> bool:
+    """Distingue uma solicitação de execução de uma pergunta explicativa."""
+    normal = _normalizar_comando_lembrete(segmento)
+
+    #? Perguntas sobre como realizar uma ação não são comandos de execução.
+    perguntas_explicativas = (    
+        r"^(?:como|por que|porque|o que|qual|quais|quando|onde|"
+        r"de que forma)\b"
+     )
+
+    if re.search(perguntas_explicativas, normal):
+        return False
+
+    return _pede_acao_do_pc(segmento)
 
 def _eh_consulta_de_notas(texto: str) -> bool:
     """Pergunta sobre o que ja esta guardado ("voce tem algum lembrete?", "quais minhas notas?")."""
@@ -762,7 +776,11 @@ def _construir_plano_global(
         segmento = str(item.get("texto") or "").strip()
         chave = _corrigir_chave_tipo(str(item.get("tipo") or ""), segmento, chaves_validas)
         objetivo_forcado = ""
-        if chave == "acao_externa" and not _pede_acao_do_pc(segmento):
+        #? Uma solicitação executável não pode ser classificada como
+        #? conteúdo técnico apenas porque o LLM escolheu esse rótulo.
+        if chave == "conteudo_tecnico" and _pede_execucao_externa(segmento):
+            chave = "acao_externa"
+        if chave == "acao_externa" and not _pede_execucao_externa(segmento):
             chave, objetivo_forcado = "conversa", _OBJETIVO_SEM_FERRAMENTA
         if chave not in chaves_validas or not segmento:
             return None
@@ -790,7 +808,13 @@ def _construir_plano_global(
         elif chave == "acao_externa":
             politica = tipo.politica_notas if tipo else "nao_salvar"
             ferramentas = ("executar_acao",)
-            passos = raw_passos or _extrair_passos_llm(segmento, contexto_recente, gerar_texto)
+
+            #? Mantém somente passos que descrevem uma ação executável.
+            #? Ex.: "pesquisar no YouTube" permanece; "ler nota de estudos"
+            #? é descartado quando não foi solicitado.
+            passos = [p for p in raw_passos if _pede_acao_do_pc(str(p.get("descricao") or p.get("intencao") or p.get("acao") or ""))]
+            if not passos:
+                passos = _extrair_passos_llm(segmento, contexto_recente, gerar_texto)
         elif chave == "conteudo_tecnico":
             politica = tipo.politica_notas if tipo else "nao_salvar"
             ferramentas = ()
