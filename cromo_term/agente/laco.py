@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
@@ -87,6 +88,125 @@ def _descricao_do_passo(passo: dict[str, Any]) -> str:
             return valor
     return ""
 
+def _familia_da_intencao(descricao: str) -> str:
+    texto = (descricao or "").lower()   
+    if re.search(r"\b(?:pesquis\w*|busc\w*|procur\w*)\b", texto):
+        return "pesquisa"
+    if re.search(r"\b(?:abr\w*|inici\w*|execut\w*|rod\w*)\b", texto):
+        return "abrir"
+    return ""
+
+def _extrair_aliases_candidata(candidata: dict[str, Any]) -> list[str]:
+    descricao = str(candidata.get("descricao") or "")
+    match = re.search(r"\((.*?)\)", descricao)
+
+    if not match:
+        return[]
+    
+    aliases = []
+
+    for item in match.group(1).split(","):
+        alias = item.strip().lower()
+        if len(alias) >= 3 and alias not in aliases:
+            aliases.append(alias)
+    return aliases
+
+def _normalizar_texto_seletor(texto: str) -> str:
+    texto = unicodedata.normalize("NFKD", texto or "")
+    texto = "".join(
+        caractere for caractere in texto if not unicodedata.combining(caractere)
+    )
+    return re.sub(r"\s+", " ", texto.lower()).strip()
+
+def _candidata_corresponde_ao_destino(
+    descricao: str,
+    candidata: dict[str, Any],
+) -> bool:
+    texto = _normalizar_texto_seletor(descricao)
+    for alias in _extrair_aliases_candidata(candidata):
+        alias_norm = _normalizar_texto_seletor(alias)
+        if not alias_norm:
+            continue
+        padrao = rf"(?<!\w){re.escape(alias)}(?!\w)"
+
+        if re.search(padrao, texto):
+            return True
+        return False
+
+def _extrair_termo_do_passo(
+    descricao: str,
+    candidata: dict[str, Any],
+) -> str:
+    texto = re.sub( r"^\s*(?:pesquisar|pesquise|pesquisa|buscar|busque|"
+        r"busca|procurar|procure|procura)\s+"
+        r"(?:(?:por|sobre)\s+)?",
+        "",
+        texto,
+        flags=re.IGNORECASE,
+    )
+
+    #? Remove somente a indicação final da plataforma reconhecida.
+    for alias in _extrair_aliases_candidata(candidata):
+        padrao = (
+            rf"\s+(?:no|na|em|pelo|pela)\s+"
+            rf"{re.escape(alias)}\s*$"
+        )
+
+        texto = re.sub(
+            padrao,
+            "",
+            texto,
+            flags=re.IGNORECASE,
+        )
+
+    return texto.strip(" .,!?:;")
+
+def _selecionar_deterministicamente(
+    descricao: str,
+    candidatas: list[dict[str, Any]],
+) -> Optional[dict[str, Any]]:
+    familia = _familia_da_intencao(descricao)
+    if not familia:
+        return None
+
+    correspondencias = []
+
+    for candidata in candidatas:
+        gatilho = str(candidata.get("gatilho") or "").upper()
+        #? Só seleciona gatilhos cadastrados no banco.
+        if familia == "pesquisa":
+            if not gatilho.startswith(("PESQUIS", "BUSC", "PROCUR")):
+                continue
+        elif familia == "abrir":
+            if gatilho.startswith(("PESQUIS", "BUSC", "PROCUR")):
+                continue
+        if not _candidata_corresponde_ao_destino(descricao, candidata):
+            continue
+
+        correspondencias.append(candidata)
+
+    #? Não arrisca escolher quando há mais de uma possibilidade.
+    if len(correspondencias) != 1:
+        return None
+
+    escolhida = correspondencias[0]
+    resultado = {
+        "ferramenta": str(escolhida.get("ferramenta") or ""),
+        "gatilho": str(escolhida.get("gatilho") or ""),
+        "args": {},
+    }
+    if familia == "pesquisa":
+        termo = _extrair_termo_do_passo(
+            descricao,
+            escolhida,
+        )
+        if not termo:
+            return None
+
+        resultado["args"]["termo"] = termo
+
+    return resultado
+
 def _selecionar_ferramenta(
     registro: RegistroFerramentas,
     passo_abstrato: dict[str, Any],
@@ -103,13 +223,17 @@ def _selecionar_ferramenta(
         candidatas = [c for c in candidatas if str(c.get("ferramenta") or "") in ferramentas_permitidas]
     if not candidatas:
         return None, candidatas
-
-    prompt = montar_prompt_selecao(passo_abstrato, candidatas, entrada_usuario, contexto_recente)
-    try:
-        bruto = gerar_texto(SYSTEM_SELETOR, prompt)
-    except Exception:
-        return None, candidatas
-    escolha = _extrair_json_objeto(bruto)
+    
+    #? Primeiro tenta selecionar sem chamar o LLM.
+    escolha = _selecionar_deterministicamente(descricao, candidatas)
+    #? Se não houver correspondência inequívoca, usa o Llama.
+    if escolha is None:
+        prompt = montar_prompt_selecao(passo_abstrato, candidatas, entrada_usuario, contexto_recente)
+        try:
+            bruto = gerar_texto(SYSTEM_SELETOR, prompt)
+        except Exception:
+            return None, candidatas
+        escolha = _extrair_json_objeto(bruto)
 
     ferramenta = str(escolha.get("ferramenta") or "").strip()
     if not ferramenta or ferramenta.lower() == "null":
