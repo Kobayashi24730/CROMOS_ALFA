@@ -127,11 +127,15 @@ def _candidata_corresponde_ao_destino(
         alias_norm = _normalizar_texto_seletor(alias)
         if not alias_norm:
             continue
-        padrao = rf"(?<!\w){re.escape(alias)}(?!\w)"
+        padrao = (
+            rf"(?<![a-z0-9])"
+            rf"{re.escape(alias_norm)}"
+            rf"(?![a-z0-9])"
+        )
 
         if re.search(padrao, texto):
             return True
-        return False
+    return False
 
 def _extrair_termo_do_passo(
     descricao: str,
