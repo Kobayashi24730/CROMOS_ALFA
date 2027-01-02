@@ -96,6 +96,14 @@ def _familia_da_intencao(descricao: str) -> str:
         return "abrir"
     return ""
 
+def _normalizar_texto_seletor(texto: str) -> str:
+    texto = unicodedata.normalize("NFKD", texto or "")
+    texto = "".join(
+        caractere for caractere in texto if not unicodedata.combining(caractere)
+    )
+    return re.sub(r"\s+", " ", texto.lower()).strip()
+
+
 def _extrair_aliases_candidata(candidata: dict[str, Any]) -> list[str]:
     descricao = str(candidata.get("descricao") or "")
     match = re.search(r"\((.*?)\)", descricao)
@@ -106,17 +114,19 @@ def _extrair_aliases_candidata(candidata: dict[str, Any]) -> list[str]:
     aliases = []
 
     for item in match.group(1).split(","):
-        alias = item.strip().lower()
+        alias = _normalizar_texto_seletor(item)
+        if not alias:
+            continue
+        #? Remove verbos de ação do início para obter o destino.
+        alias = re.sub(
+            r"^(?:abrir|abra|pesquisar|pesquise|pesquisa|"
+            r"buscar|busque|busca|procurar|procure|procura)\s+",
+            "",
+            alias,
+        ).strip()
         if len(alias) >= 3 and alias not in aliases:
             aliases.append(alias)
     return aliases
-
-def _normalizar_texto_seletor(texto: str) -> str:
-    texto = unicodedata.normalize("NFKD", texto or "")
-    texto = "".join(
-        caractere for caractere in texto if not unicodedata.combining(caractere)
-    )
-    return re.sub(r"\s+", " ", texto.lower()).strip()
 
 def _candidata_corresponde_ao_destino(
     descricao: str,
