@@ -1,5 +1,6 @@
 import os
 import re
+import unicodedata
 import shutil
 import shlex
 import subprocess
@@ -56,6 +57,27 @@ def _extrair_termo_local(texto_ia: str, entrada_usuario: str) -> str:
     return ""
 
 
+def _solicita_nova_instancia(texto: str) -> bool:
+    texto = unicodedata.normalize("NFKD", str(texto or ""))
+    texto = "".join(c for c in texto if not unicodedata.combining(c))
+    texto = texto.lower()
+
+    # Uma negação explícita prevalece sobre a expressão de nova instância.
+    if re.search(
+        r"\bnao\b.{0,60}\b(?:nova|outra|mais uma)\s+"
+        r"(?:janela|instancia|copia)\b",
+        texto,
+    ):
+        return False
+
+    return bool(
+        re.search(
+            r"\b(?:nova|outra|mais uma)\s+"
+            r"(?:janela|instancia|copia)\b",
+            texto,
+        )
+    )
+
 def executar_acao_tipada(
     tipo_acao: str,
     alvo: str,
@@ -63,9 +85,14 @@ def executar_acao_tipada(
     entrada_usuario: str,
     gatilho: str = "",
     ja_confirmado: bool = False,
+    contexto_janela: str = "",
+    nova_instancia: bool = False,
 ) -> dict[str, Any]:
     tipo = (tipo_acao or "").strip().lower()
     alvo_limpo = (alvo or "").strip()
+
+    if tipo == "exec_app":
+        nova_instancia = nova_instancia or _solicita_nova_instancia(entrada_usuario)
 
     if not alvo_limpo and tipo in {"abrir_url", "pesquisar", "navegar"}:
         return {"ok": False, "texto": "alvo vazio para acao web"}
@@ -113,44 +140,117 @@ def executar_acao_tipada(
         if not alvo_limpo:
             return {"ok": False, "texto": "alvo vazio para exec_app"}
 
-        console.print(f"[bold #4cc2ff]🪟 Abrindo app:[/bold #4cc2ff] {alvo_limpo}")
-        nome_app = re.sub(r"\s+", "", alvo_limpo.lower())
-        #?  Resolve aliases conhecidos para executáveis reais.
+        nome_app = re.sub(r"[\s_-]+", "", alvo_limpo.lower())
+
+        #? Tenta reutilizar uma janela existente, salvo pedido explícito de nova instância.
+        if not nova_instancia:
+            try:
+                from cromo_term.acoes.gerenciador_janelas import (
+                    localizar_e_ativar,
+                )
+
+                janela = localizar_e_ativar(
+                    aplicativo=nome_app,
+                    contexto=contexto_janela or None,
+                )
+
+                #? Se não encontrou pelo contexto, tenta outra janela do mesmo app.
+                if janela is None and contexto_janela:
+                    janela = localizar_e_ativar(
+                        aplicativo=nome_app,
+                    )
+
+                if janela is not None:
+                    if janela.get("ativada"):
+                        return {
+                            "ok": True,
+                            "texto": (
+                                f"Janela existente reutilizada: "
+                                f"{janela.get('titulo', alvo_limpo)} "
+                                f"(PID {janela.get('pid')})"
+                            ),
+                        }
+
+                    return {
+                        "ok": False,
+                        "texto": (
+                            f"Janela encontrada, mas não foi possível ativá-la: "
+                            f"{janela.get('titulo', alvo_limpo)}"
+                        ),
+                    }
+
+            except Exception as erro:
+                msg = (
+                    "Não foi possível verificar as janelas existentes. "
+                    f"Por segurança, o aplicativo não será iniciado: {erro}"
+                )
+                console.print(f"[red]{msg}[/red]")
+                return {"ok": False, "texto": msg}
+
+        console.print(
+            f"[bold #4cc2ff]🪟 Abrindo app:[/bold #4cc2ff] {alvo_limpo}"
+        )
+
+        local_app = os.environ.get("LOCALAPPDATA", "")
+
         aplicativos = {
             "vscode": os.path.join(
-                os.environ.get("LOCALAPPDATA", ""),
-                "Programs",
-                "Microsoft VS Code",
-                "Code.exe",
+                local_app, "Programs", "Microsoft VS Code", "Code.exe"
             ),
             "code": os.path.join(
-                os.environ.get("LOCALAPPDATA", ""),
-                "Programs",
-                "Microsoft VS Code",
-                "Code.exe",
+                local_app, "Programs", "Microsoft VS Code", "Code.exe"
             ),
             "visualstudiocode": os.path.join(
-                os.environ.get("LOCALAPPDATA", ""),
-                "Programs",
-                "Microsoft VS Code",
-                "Code.exe",
+                local_app, "Programs", "Microsoft VS Code", "Code.exe"
+            ),
+            "opera": os.path.join(
+                local_app, "Programs", "Opera", "opera.exe"
+            ),
+            "operagx": os.path.join(
+                local_app, "Programs", "Opera GX", "opera.exe"
             ),
         }
+
         executavel = aplicativos.get(nome_app)
-        if executavel:
-            if not executavel and os.path.isfile(executavel):
-                executavel = alvo_limpo
-            if not executavel:
-                return {"ok": False, "texto": f"Aplicativo não encontrado: {alvo_limpo}"}
+
+        if executavel and not os.path.isfile(executavel):
+            executavel = shutil.which(
+                "code" if nome_app in {"vscode", "visualstudiocode"} else nome_app
+            )
+
+        if not executavel:
+            executavel = (
+                alvo_limpo
+                if os.path.isfile(alvo_limpo)
+                else shutil.which(alvo_limpo)
+            )
+
+        if not executavel:
+            return {
+                "ok": False,
+                "texto": f"Aplicativo não encontrado: {alvo_limpo}",
+            }
 
         try:
-            processo = subprocess.Popen([executavel], shell=False)
-            return {"ok": True, "texto": f"Solicitação de abertura enviada: {executavel} (PID {processo.pid})"}
+            argumentos = [executavel]
+            if nova_instancia:
+                if nome_app in {"vscode", "code", "visualstudiocode"}:
+                    argumentos.append("--new-window")
+                elif nome_app in {"opera", "operagx"}:
+                    argumentos.append("--new-window")
+            processo = subprocess.Popen(argumentos, shell=False)
+            
+            return {
+                "ok": True,
+                "texto": (
+                    f"Solicitação de abertura enviada: "
+                    f"{executavel} (PID {processo.pid})"
+                ),
+            }
         except OSError as erro:
             msg = f"Falha ao iniciar '{alvo_limpo}': {erro}"
             console.print(f"[red]❌ {msg}[/red]")
             return {"ok": False, "texto": msg}
-
     if tipo == "comando_sistema":
         if not alvo_limpo:
             return {"ok": False, "texto": "alvo vazio para comando_sistema"}

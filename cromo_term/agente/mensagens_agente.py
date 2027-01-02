@@ -82,12 +82,60 @@ REGRAS OBRIGATÓRIAS DO PLANEJAMENTO:
    abstratos necessários, em ordem. Um pedido de salvar e depois ler a mesma
    nota contém duas operações em ordem, com a segunda referenciando a nota
    recém-criada quando possível.
-7. "depende_de" contém índices anteriores de intenções das quais esta depende.
-   Não use dependências quando a ordem da mensagem for suficiente e não houver
-   dependência real. A ordem do array é a ordem de execução.
-8. Nunca transforme um exemplo pedido em uma ação para executar no computador.
-   "me mostre um código que abra o navegador" é conteudo_tecnico, não acao_externa.
-   Só use acao_externa quando o usuário pedir para o agente realizar a ação.
+
+7. "depende_de" representa dependências REAIS entre intenções.
+   Os índices são baseados em zero e correspondem à posição da intenção
+   no array "intencoes".
+
+   Uma intenção depende de outra somente quando precisa que a operação
+   anterior seja concluída para poder executar corretamente.
+
+   Não confunda ordem de execução com dependência:
+   - Se duas operações são independentes, use [] na segunda, mesmo que
+     ela venha depois da primeira.
+   - Se uma operação utiliza o resultado ou recurso produzido por outra,
+     registre o índice da intenção anterior em depende_de.
+   - Só indique índices de intenções anteriores.
+   - Uma intenção pode depender de mais de uma intenção.
+
+   Exemplos:
+
+   A) "Abra o YouTube, pesquise gatinhos nele e abra o VS Code."
+
+   Intenção 0: abrir YouTube.
+   "depende_de": []
+
+   Intenção 1: pesquisar gatinhos no YouTube.
+   "depende_de": [0]
+
+   Intenção 2: abrir VS Code.
+   "depende_de": []
+
+   B) "Abra o YouTube e abra o VS Code."
+
+   Intenção 0: abrir YouTube.
+   "depende_de": []
+
+   Intenção 1: abrir VS Code.
+   "depende_de": []
+
+   C) "Crie uma nota sobre Python e depois leia essa nota."
+
+   Intenção 0: criar nota.
+   "depende_de": []
+
+   Intenção 1: ler a nota criada.
+   "depende_de": [0]
+
+   D) "Pesquise Python e depois abra o VS Code."
+
+   As operações são independentes.
+   Ambas devem ter "depende_de": [].
+
+8. Não crie dependências apenas porque o usuário usou palavras como
+   "depois", "em seguida", "também" ou "e".
+   Considere o que é necessário para executar cada objetivo.
+
 9. Nunca salve perguntas ou pedidos técnicos como fatos pessoais. A política
    de notas do tipo deve ser respeitada. Não crie nota sem pedido ou fato claro.
 10. Não invente detalhes, prazos, nomes, conteúdo de nota ou resultados.

@@ -88,14 +88,6 @@ def _descricao_do_passo(passo: dict[str, Any]) -> str:
             return valor
     return ""
 
-def _familia_da_intencao(descricao: str) -> str:
-    texto = (descricao or "").lower()   
-    if re.search(r"\b(?:pesquis\w*|busc\w*|procur\w*)\b", texto):
-        return "pesquisa"
-    if re.search(r"\b(?:abr\w*|inici\w*|execut\w*|rod\w*)\b", texto):
-        return "abrir"
-    return ""
-
 def _normalizar_texto_seletor(texto: str) -> str:
     texto = unicodedata.normalize("NFKD", texto or "")
     texto = "".join(
@@ -103,6 +95,40 @@ def _normalizar_texto_seletor(texto: str) -> str:
     )
     return re.sub(r"\s+", " ", texto.lower()).strip()
 
+def _familia_da_intencao(descricao: str) -> str:
+    texto = _normalizar_texto_seletor(descricao)
+
+    #? Não interpretar perguntas ou pedidos de explicação como comandos.
+    padrao_explicativo = (
+        r"^\s*(?:"
+        r"como\b|"
+        r"por que\b|"
+        r"porque\b|"
+        r"o que\b|"
+        r"qual\b|"
+        r"quais\b|"
+        r"quando\b|"
+        r"onde\b|"
+        r"de que forma\b|"
+        r"explique\b|"
+        r"explica\b|"
+        r"explicar\b|"
+        r"me explique\b|"
+        r"me explica\b|"
+        r"me ensine\b|"
+        r"ensine\b|"
+        r"voce sabe\b|"
+        r"sabe me dizer\b|"
+        r"gostaria de saber\b"
+        r")"
+    )
+    if re.search(padrao_explicativo, texto):
+        return ""
+    if re.search( r"\b(?:pesquis\w*|busc\w*|procur\w*)\b", texto):
+        return "pesquisa"
+    if re.search(r"\b(?:abr\w*|inici\w*|execut\w*|rod\w*)\b", texto):
+        return "abrir"
+    return ""
 
 def _extrair_aliases_candidata(candidata: dict[str, Any]) -> list[str]:
     descricao = str(candidata.get("descricao") or "")
@@ -117,7 +143,7 @@ def _extrair_aliases_candidata(candidata: dict[str, Any]) -> list[str]:
         alias = _normalizar_texto_seletor(item)
         if not alias:
             continue
-        #? Remove verbos de ação do início para obter o destino.
+        #? Remove verbos de aÃ§Ã£o do inÃ­cio para obter o destino.
         alias = re.sub(
             r"^(?:abrir|abra|pesquisar|pesquise|pesquisa|"
             r"buscar|busque|busca|procurar|procure|procura)\s+",
@@ -151,7 +177,10 @@ def _extrair_termo_do_passo(
     descricao: str,
     candidata: dict[str, Any],
 ) -> str:
-    texto = re.sub( r"^\s*(?:pesquisar|pesquise|pesquisa|buscar|busque|"
+    texto = _normalizar_texto_seletor(descricao)
+
+    texto = re.sub(
+        r"^\s*(?:pesquisar|pesquise|pesquisa|buscar|busque|"
         r"busca|procurar|procure|procura)\s+"
         r"(?:(?:por|sobre)\s+)?",
         "",
@@ -159,11 +188,12 @@ def _extrair_termo_do_passo(
         flags=re.IGNORECASE,
     )
 
-    #? Remove somente a indicação final da plataforma reconhecida.
+    # Remove somente a indicação final da plataforma reconhecida.
     for alias in _extrair_aliases_candidata(candidata):
+        alias_norm = _normalizar_texto_seletor(alias)
         padrao = (
             rf"\s+(?:no|na|em|pelo|pela)\s+"
-            rf"{re.escape(alias)}\s*$"
+            rf"{re.escape(alias_norm)}\s*$"
         )
 
         texto = re.sub(
@@ -174,7 +204,6 @@ def _extrair_termo_do_passo(
         )
 
     return texto.strip(" .,!?:;")
-
 def _selecionar_deterministicamente(
     descricao: str,
     candidatas: list[dict[str, Any]],
@@ -187,7 +216,7 @@ def _selecionar_deterministicamente(
 
     for candidata in candidatas:
         gatilho = str(candidata.get("gatilho") or "").upper()
-        #? Só seleciona gatilhos cadastrados no banco.
+        #? SÃ³ seleciona gatilhos cadastrados no banco.
         if familia == "pesquisa":
             if not gatilho.startswith(("PESQUIS", "BUSC", "PROCUR")):
                 continue
@@ -199,7 +228,7 @@ def _selecionar_deterministicamente(
 
         correspondencias.append(candidata)
 
-    #? Não arrisca escolher quando há mais de uma possibilidade.
+    #? NÃ£o arrisca escolher quando hÃ¡ mais de uma possibilidade.
     if len(correspondencias) != 1:
         return None
 
@@ -240,7 +269,7 @@ def _selecionar_ferramenta(
     
     #? Primeiro tenta selecionar sem chamar o LLM.
     escolha = _selecionar_deterministicamente(descricao, candidatas)
-    #? Se não houver correspondência inequívoca, usa o Llama.
+    #? Se nÃ£o houver correspondÃªncia inequÃ­voca, usa o Llama.
     if escolha is None:
         prompt = montar_prompt_selecao(passo_abstrato, candidatas, entrada_usuario, contexto_recente)
         try:
@@ -310,7 +339,7 @@ def _passo_concreto_permitido(
     pedido_explicito_nota: bool = False,
     ferramentas_permitidas: Optional[set[str]] = None,
 ) -> bool:
-    """Valida a operação contra as permissões definidas pelo interpretador."""
+    """Valida a operaÃ§Ã£o contra as permissÃµes definidas pelo interpretador."""
     ferramenta = str(passo.get("ferramenta") or "").strip()
     gatilho = str(passo.get("gatilho") or "").strip()
 
@@ -359,7 +388,7 @@ def _emitir_evento(
     try:
         registrar_evento(evento)
     except Exception:
-        #? Falha de telemetria/banco não deve abortar a resposta ao usuário
+        #? Falha de telemetria/banco nÃ£o deve abortar a resposta ao usuÃ¡rio
         pass
 
 def _emitir_progresso(
@@ -385,8 +414,8 @@ def _filtrar_passos_replan(
     gatilhos_vistos: set[tuple[str, str]],
     tentativas_restantes: int,
 ) -> list[dict[str, Any]]:
-    #? O replan só pode trazer passos NOVOS (gatilho+termo não executado),
-    #? senão o modelo entra em loop repetindo o passo que falhou.
+    #? O replan sÃ³ pode trazer passos NOVOS (gatilho+termo nÃ£o executado),
+    #? senÃ£o o modelo entra em loop repetindo o passo que falhou.
     uteis: list[dict[str, Any]] = []
     for passo in passos:
         cand = _normalizar_gatilho(str(passo.get("gatilho") or passo.get("ferramenta") or ""))
@@ -400,7 +429,7 @@ def _resolver_gatilho_candidato(
     candidato_norm: str,
     mapa_gatilhos: dict[str, str],
 ) -> Optional[str]:
-    #? Correspondência exata primeiro (comportamento atual).
+    #? CorrespondÃªncia exata primeiro (comportamento atual).
     if candidato_norm in mapa_gatilhos:
         return mapa_gatilhos[candidato_norm]
 
@@ -408,10 +437,10 @@ def _resolver_gatilho_candidato(
     if not cand:
         return None
 
-    #? Tolerância por prefixo de tokens para variações típicas do planejador
+    #? TolerÃ¢ncia por prefixo de tokens para variaÃ§Ãµes tÃ­picas do planejador
     #? (ex.: "PESQUISAR_NO_YOUTUBE_COM_TERMO" -> "PESQUISAR_NO_YOUTUBE").
-    #? Só vale relação de prefixo; gatilho inventado sem prefixo conhecido
-    #? (ex.: "ABRIR_YOUTUBE_RESULTADO") continua inválido.
+    #? SÃ³ vale relaÃ§Ã£o de prefixo; gatilho inventado sem prefixo conhecido
+    #? (ex.: "ABRIR_YOUTUBE_RESULTADO") continua invÃ¡lido.
     melhor: Optional[str] = None
     melhor_len = 0
     for norm, raw in mapa_gatilhos.items():
@@ -443,7 +472,7 @@ def _executar_passo(
         and (v != "" or (k == "conteudo" and passo.get("modo") == "substituir_tudo"))
     }
 
-    #? Caso 1: passo via gatilho explícito
+    #? Caso 1: passo via gatilho explÃ­cito
     if gatilho:
         gatilho_norm = _normalizar_gatilho(gatilho)
         gatilho_resolvido = _resolver_gatilho_candidato(gatilho_norm, mapa_gatilhos)
@@ -451,7 +480,7 @@ def _executar_passo(
             return (
                 "passo_invalido", args,
                 {"ok": False, "texto": (
-                        f"Gatilho não autorizado ou inexistente: "
+                        f"Gatilho nÃ£o autorizado ou inexistente: "
                         f"{gatilho}"
                     ),
                 },
@@ -496,7 +525,7 @@ def _executar_passo(
         return (
             "passo_invalido",
             args,
-            {"ok": False, "texto": "Passo sem 'ferramenta' ou 'gatilho' válido."},
+            {"ok": False, "texto": "Passo sem 'ferramenta' ou 'gatilho' vÃ¡lido."},
         )
 
     res = registro.executar(
@@ -559,8 +588,8 @@ def _montar_resposta_deterministica(
 
     if simulados:
         partes.append(
-            "As operações foram apenas simuladas. "
-            "Nenhuma ação foi executada de verdade."
+            "As operaÃ§Ãµes foram apenas simuladas. "
+            "Nenhuma aÃ§Ã£o foi executada de verdade."
         )
         partes.extend(simulados)
 
@@ -570,10 +599,10 @@ def _montar_resposta_deterministica(
         partes.extend(perguntas)
         faltam = [t for t in falhas if t.startswith("Faltam dados")]
         if faltam:
-            partes.append("Não deu para fazer: " + " ".join(faltam)
+            partes.append("NÃ£o deu para fazer: " + " ".join(faltam)
                           + " Me diga o que falta e eu tento de novo.")
         elif falhas:
-            partes.append("Não consegui concluir: " + " ".join(falhas))
+            partes.append("NÃ£o consegui concluir: " + " ".join(falhas))
     return "\n".join(partes) if partes else None
 
 
@@ -602,7 +631,7 @@ def rodar_laco_agente(
     _ = limite_candidatas
 
     # O Intent Engine e o unico componente que interpreta a mensagem original.
-    # O laço apenas consome as intenções e executa os passos que já vêm autorizados.
+    # O laÃ§o apenas consome as intenÃ§Ãµes e executa os passos que jÃ¡ vÃªm autorizados.
     interpretacao = plano_interpretado or interpretar_entrada(
         texto=entrada_usuario,
         contexto_recente=contexto_recente,
@@ -618,7 +647,7 @@ def rodar_laco_agente(
             "responder": item.responder,
             "depende_de": list(item.depende_de),
             "operacoes": [
-                str(p.get("descricao") or p.get("intencao") or p.get("acao") or "Operação planejada")
+                str(p.get("descricao") or p.get("intencao") or p.get("acao") or "OperaÃ§Ã£o planejada")
                 for p in item.passos
             ],
         }
@@ -627,8 +656,8 @@ def rodar_laco_agente(
     resumo_plano = str(getattr(interpretacao, "resumo", "") or "").strip()
     total_operacoes = sum(len(item.passos) for item in interpretacao.intencoes)
     mensagem_plano = resumo_plano or (
-        f"Plano definido: {len(intencoes_planejadas)} intenção(ões) e "
-        f"{total_operacoes} operação(ões)."
+        f"Plano definido: {len(intencoes_planejadas)} intenÃ§Ã£o(Ãµes) e "
+        f"{total_operacoes} operaÃ§Ã£o(Ãµes)."
     )
     _emitir_progresso(
         on_progresso,
@@ -641,8 +670,8 @@ def rodar_laco_agente(
             "intencoes": intencoes_planejadas,
         },
     )
-    # O limite considera a quantidade real de operações planejadas, não apenas
-    # a quantidade de intenções. Uma frase pode exigir várias ações ordenadas.
+    # O limite considera a quantidade real de operaÃ§Ãµes planejadas, nÃ£o apenas
+    # a quantidade de intenÃ§Ãµes. Uma frase pode exigir vÃ¡rias aÃ§Ãµes ordenadas.
     limite_passos = min(
         64,
         max(max_rodadas, sum(len(item.passos) for item in interpretacao.intencoes)),
@@ -677,8 +706,8 @@ def rodar_laco_agente(
     selecoes = 0
     fila: list[dict[str, Any]] = list(plano)
     rodada = 0
-    # Intenções sem operações já estão satisfeitas do ponto de vista da execução.
-    # As demais só ficam concluídas quando todos os seus passos terminam com sucesso.
+    # IntenÃ§Ãµes sem operaÃ§Ãµes jÃ¡ estÃ£o satisfeitas do ponto de vista da execuÃ§Ã£o.
+    # As demais sÃ³ ficam concluÃ­das quando todos os seus passos terminam com sucesso.
     status_intencoes: dict[int, str] = {
         item.indice: ("concluida" if not item.passos else "pendente")
         for item in interpretacao.intencoes
@@ -696,13 +725,23 @@ def rodar_laco_agente(
         permitidas = set(permitidas_lista) if isinstance(permitidas_lista, (list, tuple, set)) else None
         passo_abstrato = envelope
         indice_intencao = meta_referencia.get("indice")
+
+        # Não executar outros passos de uma intenção que já falhou
+        # ou foi bloqueada por uma dependência.
+        status_atual = (
+            status_intencoes.get(indice_intencao)
+            if isinstance(indice_intencao, int) else None
+        )
+        if status_atual in ("falhou", "bloqueada"):
+            continue
+
         dependencias = meta_referencia.get("depende_de", [])
         dependencias = [d for d in dependencias if isinstance(d, int)] if isinstance(dependencias, list) else []
         bloqueadas = [d for d in dependencias if status_intencoes.get(d) != "concluida"]
         if bloqueadas:
             motivo = (
-                "Etapa ignorada porque depende de uma intenção que não foi concluída "
-                f"(índice(s): {', '.join(str(d + 1) for d in bloqueadas)})."
+                "Etapa ignorada porque depende de uma intenÃ§Ã£o que nÃ£o foi concluÃ­da "
+                f"(Ã­ndice(s): {', '.join(str(d + 1) for d in bloqueadas)})."
             )
             if isinstance(indice_intencao, int):
                 status_intencoes[indice_intencao] = "bloqueada"
@@ -718,7 +757,7 @@ def rodar_laco_agente(
             })
             continue
 
-        # O passo concreto continua sujeito à política definida pelo Intent Engine.
+        # O passo concreto continua sujeito Ã  polÃ­tica definida pelo Intent Engine.
         passo = passo_abstrato
         if _passo_ja_concreto(passo_abstrato):
             if not _passo_concreto_permitido(
@@ -735,7 +774,7 @@ def rodar_laco_agente(
                 contexto_recente, ferramentas_permitidas=permitidas,
             )
             if concreto is None:
-                # O interpretador já decidiu a intenção; sem candidata, não inventamos outra operação.
+                # O interpretador jÃ¡ decidiu a intenÃ§Ã£o; sem candidata, nÃ£o inventamos outra operaÃ§Ã£o.
                 if isinstance(indice_intencao, int):
                     status_intencoes[indice_intencao] = "falhou"
                 continue
@@ -760,7 +799,7 @@ def rodar_laco_agente(
         ).strip()
 
         termo_norm = "" if termo_candidato.lower() in ("{termo}", "termo", "none", "null") else termo_candidato.lower()
-        #? Bloqueia chamadas de pesquisa sem termo explícito no passo (evita search_query= vazio)
+        #? Bloqueia chamadas de pesquisa sem termo explÃ­cito no passo (evita search_query= vazio)
         eh_pesquisa = any(p in gatilho_candidato for p in ("PESQUIS", "BUSC", "PROCUR"))
         if eh_pesquisa:
             if pesquisa_ja_executada and not termo_norm:
@@ -797,7 +836,7 @@ def rodar_laco_agente(
             confirmar=confirmar,
         )
 
-        #? Recuperação (uma vez por passo): corrige argumentos, aceita "já existe" ou pergunta.
+        #? RecuperaÃ§Ã£o (uma vez por passo): corrige argumentos, aceita "jÃ¡ existe" ou pergunta.
         if not bool(res.get("ok", False)):
             rec = recuperar_falha(ferramenta, args_log, res)
             if rec is not None:
@@ -827,19 +866,21 @@ def rodar_laco_agente(
             on_progresso,
             {
                 "tipo": "etapa_concluida" if ok else "etapa_falhou",
-                "mensagem": texto_res or ("Etapa concluída." if ok else "A etapa falhou."),
+                "mensagem": texto_res or ("Etapa concluÃ­da." if ok else "A etapa falhou."),
                 "ferramenta": ferramenta,
                 "sucesso": ok,
             },
         )
-        #? Passo inválido DEPOIS de um sucesso neste turno é cadeia inventada
-        #? pelo planejador (ex.: "abrir resultado", "clicar vídeo"). O pedido
-        #? já foi cumprido: encerra sem contar erro e sem envenenar a resposta
-        #? final com um "passo_invalido" que o usuário não pediu.
+        #? Passo invÃ¡lido DEPOIS de um sucesso neste turno Ã© cadeia inventada
+        #? pelo planejador (ex.: "abrir resultado", "clicar vÃ­deo"). O pedido
+        #? jÃ¡ foi cumprido: encerra sem contar erro e sem envenenar a resposta
+        #? final com um "passo_invalido" que o usuÃ¡rio nÃ£o pediu.
         if ferramenta == "passo_invalido" and any(
             bool((p.get("resultado") or {}).get("ok")) for p in historico_passos
         ):
-            break
+            if isinstance(indice_intencao, int):
+                status_intencoes[indice_intencao] = "falhou"
+            continue
 
         registro_passo = {
             "rodada": rodada,
@@ -891,12 +932,16 @@ def rodar_laco_agente(
                 contexto_modelo.pop()
                 if isinstance(indice_intencao, int):
                     status_intencoes[indice_intencao] = "falhou"
+
                 if erros_seguidos >= max_erros_seguidos:
                     abortado_por_erro = True
-                break
+                    break
+
+                # A falha encerra esta intenção, não o turno inteiro.
+                continue
             #? Devolve o erro ao modelo para ele corrigir o passo (replan).
-            #? Sem correção possível ou sem tentativas: mantém a trava atual
-            #? de abortar após max_erros_seguidos erros seguidos.
+            #? Sem correÃ§Ã£o possÃ­vel ou sem tentativas: mantÃ©m a trava atual
+            #? de abortar apÃ³s max_erros_seguidos erros seguidos.
             if (
                 replans < max_replans
                 and erros_seguidos < max_erros_seguidos
@@ -929,7 +974,7 @@ def rodar_laco_agente(
                 except Exception:
                     novos = []
                 if novos:
-                    # A correção herda as permissões da intenção original.
+                    # A correÃ§Ã£o herda as permissÃµes da intenÃ§Ã£o original.
                     novos_envelopados = [
                         {**novo, "__meta_intencao": dict(meta_referencia)}
                         for novo in novos
@@ -972,12 +1017,12 @@ def rodar_laco_agente(
     else:
         system_final = (
             "[RESPOSTA_FINAL] Responda em texto corrido, nunca em JSON. "
-            "Você é o cromo_term, um assistente pessoal local. "
-            "Responda em português e atenda TODAS as intenções marcadas para resposta. "
-            "Uma intenção de salvar/editar notas não substitui uma pergunta técnica presente na mesma mensagem. "
-            "Quando houver um pedido de código, forneça o código solicitado. "
-            "Use os resultados das ferramentas para confirmar operações; nunca afirme sucesso quando ok=false. "
-            "Não invente que uma operação foi executada se ela não aparece nos resultados."
+            "VocÃª Ã© o cromo_term, um assistente pessoal local. "
+            "Responda em portuguÃªs e atenda TODAS as intenÃ§Ãµes marcadas para resposta. "
+            "Uma intenÃ§Ã£o de salvar/editar notas nÃ£o substitui uma pergunta tÃ©cnica presente na mesma mensagem. "
+            "Quando houver um pedido de cÃ³digo, forneÃ§a o cÃ³digo solicitado. "
+            "Use os resultados das ferramentas para confirmar operaÃ§Ãµes; nunca afirme sucesso quando ok=false. "
+            "NÃ£o invente que uma operaÃ§Ã£o foi executada se ela nÃ£o aparece nos resultados."
         )
         payload_final = json.dumps(
             {
